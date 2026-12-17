@@ -1,0 +1,24 @@
+# Rust / Anchor
+target/
+.anchor/
+**/*.rs.bk
+test-ledger/
+.surfpool/
+
+# Node
+node_modules/
+dist/
+.yarn/
+
+# Secrets
+.env*
+keys/*.json
+*-keypair.json
+
+# Local validator deployment, recreated by the seed script
+deployments/localnet.json
+
+# Relayer SQLite database (DB_PATH defaults to relayer/relayer.db)
+*.db
+*.db-shm
+*.db-wal

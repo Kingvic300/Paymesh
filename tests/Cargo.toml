@@ -1,0 +1,22 @@
+[package]
+name = "paymesh-tests"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.97.1"
+publish = false
+
+# One test binary: add new files as `mod` lines in main.rs.
+[[test]]
+name = "integration"
+path = "main.rs"
+
+[dev-dependencies]
+paymesh = { path = "../programs/paymesh", features = ["no-entrypoint"] }
+anchor-lang = "=1.2.0"
+litesvm = "=0.17.0"
+solana-account = "=4.7.0"
+solana-keypair = "=3.1.2"
+solana-transaction = { version = "=4.3.0", features = ["wincode"] }
+litesvm-token = { version = "=0.17.0", features = ["token-2022"] }
+anchor-spl = { version = "=1.2.0", default-features = false, features = ["associated_token", "token", "token_2022"] }
+solana-system-interface = "=3.3.0"
