@@ -88,6 +88,10 @@ export function fakeChain(): FakeChain {
     async getModel(modelId: number) {
       return models.get(modelId) ?? null;
     },
+    async getModels(ids) {
+      const found = await Promise.all(ids.map((id) => chain.getModel(id)));
+      return new Map(found.flatMap((state) => (state ? [[state.modelId, state] as const] : [])));
+    },
     async settle(input: SettleInput) {
       if (chain.failSettle) throw chain.failSettle;
       settlements.push(input);
@@ -113,18 +117,22 @@ export function testProvider(): Provider {
 
 export const NOW_SECS = 1_800_000_000;
 
-export function testDeps(overrides: Partial<Deps> = {}): Deps {
+/** A database of its own for one test. */
+export const testStore = (): Promise<Store> => Store.open(":memory:");
+
+export async function testDeps(overrides: Partial<Deps> = {}): Promise<Deps> {
   const config = overrides.config ?? testConfig();
   const chain = overrides.chain ?? fakeChain();
-  const store = overrides.store ?? new Store(":memory:");
+  const store = overrides.store ?? (await testStore());
+  const nowSecs = overrides.nowSecs ?? (() => NOW_SECS);
   return {
     config,
     chain,
     provider: new MockProvider(),
     providers: new Map(),
     store,
-    ledger: new Ledger(store, chain, config.models),
-    nowSecs: () => NOW_SECS,
+    ledger: new Ledger(store, chain, config.models, nowSecs),
+    nowSecs,
     ...overrides,
   };
 }
@@ -177,9 +185,9 @@ export function openSession(chain: FakeChain, owner: Address, overrides: Partial
 }
 
 /** Inserts a key straight into the store and returns its plaintext. */
-export function issueKey(deps: Deps, session: SessionState, defaultMaxTokens: number | null = null): string {
+export async function issueKey(deps: Deps, session: SessionState, defaultMaxTokens: number | null = null): Promise<string> {
   const { id, key } = generateKey();
-  deps.store.insertKey({
+  await deps.store.insertKey({
     id,
     name: "test",
     hash: hashKey(key),
@@ -191,3 +199,18 @@ export function issueKey(deps: Deps, session: SessionState, defaultMaxTokens: nu
   });
   return key;
 }
+
+/** Sets money aside on a session as a reply in progress would. Returns the function that releases it. */
+export async function holdOn(deps: Deps, session: SessionState, amount: bigint): Promise<() => Promise<void>> {
+  const id = randomBytes(8).toString("hex");
+  const now = deps.nowSecs();
+  const requests = (await deps.store.getUsage(session.address))?.requests ?? 0;
+  const placed = await deps.store.placeHold(
+    { id, sessionPubkey: session.address, ownerPubkey: session.beneficiary, amount, chat: false, expiresAt: now + 900 },
+    { now, requests, room: session.reservedAmount },
+  );
+  if (!placed) throw new Error("hold refused");
+  return () => deps.store.releaseHold(id);
+}
+
+export const heldOn = async (deps: Deps, session: SessionState): Promise<bigint> => (await deps.store.account(session.address, deps.nowSecs())).held;

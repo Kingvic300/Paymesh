@@ -13,7 +13,7 @@ import { fakeChain, issueKey, openSession, randomAddress, signedHeaders, testDep
 
 async function setup() {
   const chain = fakeChain();
-  const deps = testDeps({ chain, provider: new MockProvider({ reply: "a b c d e f g h i j" }) });
+  const deps = await testDeps({ chain, provider: new MockProvider({ reply: "a b c d e f g h i j" }) });
   const alice = await testWallet();
   const session = openSession(chain, alice.address);
   return { app: createApp(deps), deps, chain, alice, session };
@@ -38,16 +38,16 @@ test("keys store, list, update, and reset a default max_tokens", async () => {
   assert.equal(created.status, 201);
   const { id, key, max_tokens } = (await created.json()) as { id: string; key: string; max_tokens: number };
   assert.equal(max_tokens, 16_000);
-  assert.equal(deps.store.findKeyByHash(hashKey(key))?.defaultMaxTokens, 16_000);
+  assert.equal((await deps.store.findKeyByHash(hashKey(key)))?.defaultMaxTokens, 16_000);
 
   assert.equal((await patchKey(app, alice, id, { max_tokens: 32_000 })).status, 200);
-  assert.equal(deps.store.findKeyByHash(hashKey(key))?.defaultMaxTokens, 32_000);
+  assert.equal((await deps.store.findKeyByHash(hashKey(key)))?.defaultMaxTokens, 32_000);
 
   const list = (await (await app.request("/v1/keys", { headers: await signedHeaders(alice, "GET", "/v1/keys") })).json()) as any;
   assert.equal(list.data[0].max_tokens, 32_000);
 
   assert.equal((await patchKey(app, alice, id, { max_tokens: null })).status, 200);
-  assert.equal(deps.store.findKeyByHash(hashKey(key))?.defaultMaxTokens, null);
+  assert.equal((await deps.store.findKeyByHash(hashKey(key)))?.defaultMaxTokens, null);
 });
 
 test("max_tokens must be a sane positive integer, and only the owner can change it", async () => {
@@ -65,7 +65,7 @@ test("max_tokens must be a sane positive integer, and only the owner can change 
 test("chat uses the key's default when the request omits max_tokens, and the request wins when set", async () => {
   const { app, deps, chain } = await setup();
   const session = openSession(chain, randomAddress());
-  const key = issueKey(deps, session, 3);
+  const key = await issueKey(deps, session, 3);
   const call = (body: object) =>
     app.request("/v1/chat/completions", {
       method: "POST",
@@ -81,7 +81,7 @@ test("chat uses the key's default when the request omits max_tokens, and the req
   assert.equal(explicit.usage.completion_tokens, 6);
 });
 
-test("an older database gains the column on startup", () => {
+test("an older database gains the column on startup", async () => {
   const dir = mkdtempSync(join(tmpdir(), "relayer-"));
   try {
     const path = join(dir, "old.db");
@@ -91,10 +91,10 @@ test("an older database gains the column on startup", () => {
     old.prepare("INSERT INTO api_keys VALUES ('key_old', 'old', 'h', 's', 'o', 1, NULL)").run();
     old.close();
 
-    const store = new Store(path);
-    assert.equal(store.findKeyByHash("h")?.defaultMaxTokens, null);
-    assert.ok(store.setDefaultMaxTokens("key_old", "o", 8_000));
-    assert.equal(store.findKeyByHash("h")?.defaultMaxTokens, 8_000);
+    const store = await Store.open(path);
+    assert.equal((await store.findKeyByHash("h"))?.defaultMaxTokens, null);
+    assert.ok((await store.setDefaultMaxTokens("key_old", "o", 8_000)));
+    assert.equal((await store.findKeyByHash("h"))?.defaultMaxTokens, 8_000);
     store.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

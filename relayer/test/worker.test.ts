@@ -11,11 +11,11 @@ import { Ledger, NO_EXPIRY } from "../src/ledger";
 import { charge } from "../src/pricing";
 import { Store } from "../src/store";
 import { fitToReservation, SettlementWorker } from "../src/worker";
-import { fakeChain, issueKey, model, NOW_SECS, openSession, randomAddress, testConfig, testDeps } from "./helpers";
+import { fakeChain, holdOn, issueKey, model, NOW_SECS, openSession, randomAddress, testConfig, testDeps } from "./helpers";
 
-function setup(configOverrides = {}, store?: Store) {
+async function setup(configOverrides = {}, store?: Store) {
   const chain = fakeChain();
-  const deps = testDeps({ chain, config: testConfig(configOverrides), ...(store ? { store } : {}) });
+  const deps = await testDeps({ chain, config: testConfig(configOverrides), ...(store ? { store } : {}) });
   const worker = new SettlementWorker(deps);
   return { chain, deps, worker, app: createApp(deps) };
 }
@@ -24,17 +24,17 @@ function setup(configOverrides = {}, store?: Store) {
 const PROMPT_FOR_270K = 1_000_000;
 
 test("does nothing below the threshold and far from expiry", async () => {
-  const { chain, deps, worker } = setup();
+  const { chain, deps, worker } = await setup();
   const session = openSession(chain, randomAddress(), { reservedAmount: 1_000_000n });
-  deps.store.addUsage(session.address, 1, PROMPT_FOR_270K, 0, 0, NOW_SECS);
+  await deps.store.addUsage(session.address, 1, PROMPT_FOR_270K, 0, 0, NOW_SECS);
   assert.equal((await worker.tick()).get(session.address)?.status, "skipped");
   assert.equal(chain.settlements.length, 0);
 });
 
 test("settles raw token counts once pending usage reaches the threshold", async () => {
-  const { chain, deps, worker } = setup({ settleThresholdBps: 2_500 });
+  const { chain, deps, worker } = await setup({ settleThresholdBps: 2_500 });
   const session = openSession(chain, randomAddress(), { reservedAmount: 1_000_000n });
-  deps.store.addUsage(session.address, 1, PROMPT_FOR_270K, 10, 0, NOW_SECS);
+  await deps.store.addUsage(session.address, 1, PROMPT_FOR_270K, 10, 0, NOW_SECS);
 
   const outcome = (await worker.tick()).get(session.address);
   assert.equal(outcome?.status, "settled");
@@ -42,24 +42,24 @@ test("settles raw token counts once pending usage reaches the threshold", async 
     session,
     lines: [{ modelId: 1, promptTokens: 1_000_000n, completionTokens: 10n }],
   });
-  const usage = deps.store.getUsage(session.address)!;
+  const usage = (await deps.store.getUsage(session.address))!;
   assert.equal(usage.settleSignature, "sig-1");
   assert.notEqual(usage.settledAt, null);
   assert.equal((await worker.tick()).size, 0, "settled sessions are not retried");
 });
 
 test("settles a long session before expiry even below the threshold", async () => {
-  const { chain, deps, worker } = setup({ settleBeforeExpirySecs: 600 });
+  const { chain, deps, worker } = await setup({ settleBeforeExpirySecs: 600 });
   const session = openSession(chain, randomAddress(), { expiresAt: chain.clock.now + 600n });
   // First used a day ago, so the full configured window applies.
-  deps.store.addUsage(session.address, 1, 10, 10, 0, NOW_SECS - 86_400);
+  await deps.store.addUsage(session.address, 1, 10, 10, 0, NOW_SECS - 86_400);
   assert.equal((await worker.tick()).get(session.address)?.status, "settled");
 });
 
 test("a close request settles, even with zero usage, and kills the key", async () => {
-  const { chain, deps, worker, app } = setup();
+  const { chain, deps, worker, app } = await setup();
   const session = openSession(chain, randomAddress());
-  const key = issueKey(deps, session);
+  const key = await issueKey(deps, session);
   const close = await app.request("/v1/session/close", { method: "POST", headers: { Authorization: `Bearer ${key}` } });
   assert.equal(close.status, 202);
 
@@ -71,23 +71,23 @@ test("a close request settles, even with zero usage, and kills the key", async (
 });
 
 test("interval settling is opt-in", async () => {
-  const off = setup();
+  const off = await setup();
   const offSession = openSession(off.chain, randomAddress());
-  off.deps.store.addUsage(offSession.address, 1, 10, 10, 0, NOW_SECS - 10_000);
+  await off.deps.store.addUsage(offSession.address, 1, 10, 10, 0, NOW_SECS - 10_000);
   assert.equal((await off.worker.tick()).get(offSession.address)?.status, "skipped");
 
-  const on = setup({ settleIntervalSecs: 300 });
+  const on = await setup({ settleIntervalSecs: 300 });
   const onSession = openSession(on.chain, randomAddress());
-  on.deps.store.addUsage(onSession.address, 1, 10, 10, 0, NOW_SECS - 300);
+  await on.deps.store.addUsage(onSession.address, 1, 10, 10, 0, NOW_SECS - 300);
   assert.equal((await on.worker.tick()).get(onSession.address)?.status, "settled");
 });
 
 test("waits for in-flight requests and blocks new ones while settling", async () => {
-  const { chain, deps, worker, app } = setup({ settleThresholdBps: 1 });
+  const { chain, deps, worker, app } = await setup({ settleThresholdBps: 1 });
   const session = openSession(chain, randomAddress());
-  const key = issueKey(deps, session);
-  deps.store.addUsage(session.address, 1, PROMPT_FOR_270K, 0, 0, NOW_SECS);
-  deps.ledger.hold(session.address, 5n);
+  const key = await issueKey(deps, session);
+  await deps.store.addUsage(session.address, 1, PROMPT_FOR_270K, 0, 0, NOW_SECS);
+  const release = await holdOn(deps, session, 5n);
 
   assert.equal((await worker.tick()).get(session.address)?.status, "waiting");
   assert.equal(chain.settlements.length, 0);
@@ -95,39 +95,39 @@ test("waits for in-flight requests and blocks new ones while settling", async ()
   assert.equal(((await blocked.json()) as any).error.code, "session_expired");
 
   // The in-flight request finishes and records its usage before settlement runs.
-  deps.store.addUsage(session.address, 1, 0, 7, 0, NOW_SECS);
-  deps.ledger.release(session.address, 5n);
+  await deps.store.addUsage(session.address, 1, 0, 7, 0, NOW_SECS);
+  await release();
   assert.equal((await worker.tick()).get(session.address)?.status, "settled");
   assert.equal(chain.settlements[0].lines[0]!.completionTokens, 7n);
 });
 
 test("records unbillable usage when the session is gone or expired, without retrying", async () => {
-  const { chain, deps, worker } = setup();
+  const { chain, deps, worker } = await setup();
   const gone = openSession(chain, randomAddress());
-  deps.store.addUsage(gone.address, 1, 10, 10, 0, NOW_SECS);
+  await deps.store.addUsage(gone.address, 1, 10, 10, 0, NOW_SECS);
   chain.sessions.delete(gone.address);
 
   const expired = openSession(chain, randomAddress(), { expiresAt: chain.clock.now - 1n });
-  deps.store.addUsage(expired.address, 1, 10, 10, 0, NOW_SECS);
+  await deps.store.addUsage(expired.address, 1, 10, 10, 0, NOW_SECS);
 
   const outcomes = await worker.tick();
   assert.equal(outcomes.get(gone.address)?.status, "unbillable");
   assert.equal(outcomes.get(expired.address)?.status, "unbillable");
-  assert.match(deps.store.getUsage(expired.address)!.lastError ?? "", /expired/);
+  assert.match((await deps.store.getUsage(expired.address))!.lastError ?? "", /expired/);
   assert.equal((await worker.tick()).size, 0);
   assert.equal(chain.settlements.length, 0);
 });
 
 test("a failed settlement is recorded, unblocks the session, and is retried", async () => {
-  const { chain, deps, worker } = setup({ settleThresholdBps: 1 });
+  const { chain, deps, worker } = await setup({ settleThresholdBps: 1 });
   const session = openSession(chain, randomAddress());
-  const key = issueKey(deps, session);
-  deps.store.addUsage(session.address, 1, PROMPT_FOR_270K, 0, 0, NOW_SECS);
+  const key = await issueKey(deps, session);
+  await deps.store.addUsage(session.address, 1, PROMPT_FOR_270K, 0, 0, NOW_SECS);
   chain.failSettle = new Error("blockhash not found");
 
   assert.equal((await worker.tick()).get(session.address)?.status, "failed");
-  assert.equal(deps.store.getUsage(session.address)!.lastError, "blockhash not found");
-  await deps.ledger.resolve(deps.store.findKeyByHash(hashKey(key))!);
+  assert.equal((await deps.store.getUsage(session.address))!.lastError, "blockhash not found");
+  await deps.ledger.resolve((await deps.store.findKeyByHash(hashKey(key)))!);
 
   chain.failSettle = null;
   assert.equal((await worker.tick()).get(session.address)?.status, "settled");
@@ -137,14 +137,14 @@ test("usage survives a relayer restart and is settled by the next process", asyn
   const dir = mkdtempSync(join(tmpdir(), "relayer-"));
   try {
     const path = join(dir, "relayer.db");
-    const first = setup({ settleThresholdBps: 1 }, new Store(path));
+    const first = await setup({ settleThresholdBps: 1 }, await Store.open(path));
     const session = openSession(first.chain, randomAddress());
-    first.deps.store.addUsage(session.address, 1, PROMPT_FOR_270K, 3, 0, NOW_SECS);
+    await first.deps.store.addUsage(session.address, 1, PROMPT_FOR_270K, 3, 0, NOW_SECS);
     first.deps.store.close();
 
     // New process: fresh store on the same file, same chain state.
-    const store = new Store(path);
-    const deps = testDeps({ chain: first.chain, config: testConfig({ settleThresholdBps: 1 }), store });
+    const store = await Store.open(path);
+    const deps = await testDeps({ chain: first.chain, config: testConfig({ settleThresholdBps: 1 }), store });
     const worker = new SettlementWorker({ ...deps, ledger: new Ledger(store, first.chain, deps.config.models) });
     assert.equal((await worker.tick()).get(session.address)?.status, "settled");
     assert.equal(first.chain.settlements[0].lines[0]!.completionTokens, 3n);
@@ -193,9 +193,9 @@ test("the expiry window scales with the session so short sessions are not settle
   // A 2-minute session gets the floor: two ticks plus 30 seconds.
   assert.equal(expiryWindow(config, sessionUntil(BigInt(NOW_SECS + 120)), usageAt(NOW_SECS)), 60n);
 
-  const { chain, deps, worker } = setup({ settleBeforeExpirySecs: 600, workerTickSecs: 15 });
+  const { chain, deps, worker } = await setup({ settleBeforeExpirySecs: 600, workerTickSecs: 15 });
   const short = openSession(chain, randomAddress(), { expiresAt: chain.clock.now + 120n });
-  deps.store.addUsage(short.address, 1, 10, 10, 0, NOW_SECS);
+  await deps.store.addUsage(short.address, 1, 10, 10, 0, NOW_SECS);
   assert.equal((await worker.tick()).get(short.address)?.status, "skipped", "not settled on first use");
   chain.clock.now += 61n;
   assert.equal((await worker.tick()).get(short.address)?.status, "settled", "settled inside the final minute");
@@ -203,9 +203,9 @@ test("the expiry window scales with the session so short sessions are not settle
 
 test("a chain read that fails skips that session for one tick and leaves the others alone", async () => {
   const chain = fakeChain();
-  const deps = testDeps({ chain, config: testConfig({ settleThresholdBps: 1 }) });
+  const deps = await testDeps({ chain, config: testConfig({ settleThresholdBps: 1 }) });
   const [bad, good] = [openSession(chain, randomAddress()), openSession(chain, randomAddress())];
-  for (const session of [bad, good]) deps.store.addUsage(session.address, 1, 1_000_000, 0, 0, NOW_SECS);
+  for (const session of [bad, good]) await deps.store.addUsage(session.address, 1, 1_000_000, 0, 0, NOW_SECS);
   const read = chain.getSession;
   chain.getSession = async (address) => {
     if (address === bad.address) throw new Error("HTTP error (429)");
@@ -222,27 +222,24 @@ test("a chain read that fails skips that session for one tick and leaves the oth
 
 test("a failed read after settling began lets the session take requests again", async () => {
   const chain = fakeChain();
-  const deps = testDeps({ chain, config: testConfig({ settleThresholdBps: 1 }) });
+  const deps = await testDeps({ chain, config: testConfig({ settleThresholdBps: 1 }) });
   const session = openSession(chain, randomAddress());
-  deps.store.addUsage(session.address, 1, 1_000_000, 0, 0, NOW_SECS);
+  await deps.store.addUsage(session.address, 1, 1_000_000, 0, 0, NOW_SECS);
   const read = chain.getModel;
   let reads = 0;
   chain.getModel = async (id) => {
     if (++reads > 1) throw new Error("HTTP error (429)");
     return read(id);
   };
-  let ended = 0;
-  const endSettle = deps.ledger.endSettle.bind(deps.ledger);
-  deps.ledger.endSettle = (key) => (ended++, endSettle(key));
   assert.equal((await new SettlementWorker(deps).tick()).get(session.address)!.status, "failed");
-  assert.equal(ended, 1);
+  assert.equal((await deps.store.getUsage(session.address))!.settling, false);
   assert.equal(chain.settlements.length, 0);
 });
 
 test("a session with no expiry settles only once its owner ends it, the threshold is reached or it is closed", async () => {
-  const { chain, deps, worker } = setup();
+  const { chain, deps, worker } = await setup();
   const session = openSession(chain, randomAddress(), { reservedAmount: 1_000_000n, expiresAt: NO_EXPIRY });
-  deps.store.addUsage(session.address, 1, 10, 10, 0, NOW_SECS);
+  await deps.store.addUsage(session.address, 1, 10, 10, 0, NOW_SECS);
   chain.clock.now += 365n * 86_400n;
   assert.equal((await worker.tick()).get(session.address)?.status, "skipped");
 

@@ -5,19 +5,19 @@ import { createApp } from "../src/app";
 import { MockProvider, type MockOptions } from "../src/providers/mock";
 import { OpenAICompatibleProvider } from "../src/providers/openai";
 import type { Chunk } from "../src/providers/types";
-import { fakeChain, issueKey, openSession, randomAddress, testConfig, testDeps } from "./helpers";
+import { fakeChain, heldOn, holdOn, issueKey, openSession, randomAddress, testConfig, testDeps } from "./helpers";
 
 const SECRET = "my secret prompt about project zebra";
 
-function setup(options: { mock?: MockOptions; reserved?: bigint; rateLimit?: number } = {}) {
+async function setup(options: { mock?: MockOptions; reserved?: bigint; rateLimit?: number } = {}) {
   const chain = fakeChain();
-  const deps = testDeps({
+  const deps = await testDeps({
     chain,
     config: testConfig({ rateLimitPerMinute: options.rateLimit ?? 1_000 }),
     provider: new MockProvider(options.mock ?? { reply: "one two three four five" }),
   });
   const session = openSession(chain, randomAddress(), { reservedAmount: options.reserved ?? 5_000_000n });
-  const key = issueKey(deps, session);
+  const key = await issueKey(deps, session);
   return { app: createApp(deps), deps, chain, session, key };
 }
 
@@ -41,7 +41,7 @@ function sseEvents(text: string): string[] {
 }
 
 test("non-streaming completion returns the OpenAI shape and records provider usage", async () => {
-  const { app, deps, session, key } = setup();
+  const { app, deps, session, key } = await setup();
   const response = await chat(app, key, {});
   assert.equal(response.status, 200);
   const body = (await response.json()) as any;
@@ -52,7 +52,7 @@ test("non-streaming completion returns the OpenAI shape and records provider usa
   // 4 + ceil(36 / 4) = 13 prompt tokens, 5 completion tokens
   assert.deepEqual(body.usage, { prompt_tokens: 13, completion_tokens: 5, total_tokens: 18 });
 
-  const usage = deps.store.getUsage(session.address)!;
+  const usage = (await deps.store.getUsage(session.address))!;
   assert.equal(usage.promptTokens, 13n);
   assert.equal(usage.completionTokens, 5n);
   assert.equal(usage.requests, 1);
@@ -61,20 +61,20 @@ test("non-streaming completion returns the OpenAI shape and records provider usa
   assert.equal(response.headers.get("X-Paymesh-Remaining"), String(5_000_000 - 9));
   assert.equal(response.headers.get("X-Paymesh-Session"), session.address);
   assert.equal(response.headers.get("X-Paymesh-Session-Expires"), String(session.expiresAt));
-  assert.equal(deps.ledger.held(session.address), 0n);
+  assert.equal(await heldOn(deps, session), 0n);
 });
 
 test("charges are computed on running totals, matching what settlement will charge", async () => {
-  const { app, deps, session, key } = setup();
+  const { app, deps, session, key } = await setup();
   const charges = [];
   for (let i = 0; i < 3; i += 1) charges.push(Number((await chat(app, key, {})).headers.get("X-Paymesh-Charge")));
-  const usage = deps.store.getUsage(session.address)!;
+  const usage = (await deps.store.getUsage(session.address))!;
   const total = (usage.promptTokens * 270_000n + usage.completionTokens * 1_100_000n) / 1_000_000n;
   assert.equal(BigInt(charges.reduce((a, b) => a + b, 0)), total);
 });
 
 test("rejects models the session is not bound to", async () => {
-  const { app, key } = setup();
+  const { app, key } = await setup();
   const other = await chat(app, key, { model: "llama-3.3-70b" });
   assert.equal(other.status, 403);
   assert.equal(await code(other), "model_not_allowed");
@@ -84,7 +84,7 @@ test("rejects models the session is not bound to", async () => {
 });
 
 test("validates the request body", async () => {
-  const { app, key } = setup();
+  const { app, key } = await setup();
   assert.equal((await chat(app, key, { messages: [] })).status, 400);
   assert.equal((await chat(app, key, { messages: [{ role: "robot", content: "x" }] })).status, 400);
   assert.equal((await chat(app, key, { max_tokens: 0 })).status, 400);
@@ -94,43 +94,43 @@ test("validates the request body", async () => {
 
 test("clamps max_tokens to what the session can still afford", async () => {
   // padded prompt 17 tokens costs 4.59; each completion token costs 1.1, so 4 fit in a cap of 9.
-  const { app, deps, session, key } = setup({ reserved: 9n, mock: { reply: "a b c d e f g h i j" } });
+  const { app, deps, session, key } = await setup({ reserved: 9n, mock: { reply: "a b c d e f g h i j" } });
   const response = await chat(app, key, { max_tokens: 100 });
   assert.equal(response.status, 200);
   const body = (await response.json()) as any;
   assert.equal(body.usage.completion_tokens, 4);
   assert.equal(body.choices[0].finish_reason, "length");
-  const usage = deps.store.getUsage(session.address)!;
+  const usage = (await deps.store.getUsage(session.address))!;
   const pending = (usage.promptTokens * 270_000n + usage.completionTokens * 1_100_000n) / 1_000_000n;
   assert.ok(pending <= session.reservedAmount, "pending usage must never exceed the reservation");
 });
 
 test("returns 402 when nothing more fits in the cap", async () => {
-  const { app, key } = setup({ reserved: 4n });
+  const { app, key } = await setup({ reserved: 4n });
   const response = await chat(app, key, {});
   assert.equal(response.status, 402);
   assert.equal(await code(response), "session_cap_exhausted");
 });
 
 test("in-flight holds stop concurrent requests from overspending the cap", async () => {
-  const { app, deps, session, key } = setup();
-  deps.ledger.hold(session.address, session.reservedAmount);
+  const { app, deps, session, key } = await setup();
+  const release = await holdOn(deps, session, session.reservedAmount);
   assert.equal(await code(await chat(app, key, {})), "session_cap_exhausted");
-  deps.ledger.release(session.address, session.reservedAmount);
+  await release();
   assert.equal((await chat(app, key, {})).status, 200);
 });
 
 test("upstream failure returns 502, records nothing, and releases the hold", async () => {
-  const { app, deps, session, key } = setup({ mock: { reply: "a b c", failAfter: 1 } });
+  const { app, deps, session, key } = await setup({ mock: { reply: "a b c", failAfter: 1 } });
   const response = await chat(app, key, {});
   assert.equal(response.status, 502);
   assert.equal(await code(response), "upstream_error");
-  assert.equal(deps.store.getUsage(session.address), null);
-  assert.equal(deps.ledger.held(session.address), 0n);
+  assert.equal((await deps.store.getUsage(session.address)), null);
+  assert.equal(await heldOn(deps, session), 0n);
 });
 
 test("streams OpenAI chunks over SSE with a usage chunk when requested", async () => {
-  const { app, deps, session, key } = setup();
+  const { app, deps, session, key } = await setup();
   const response = await chat(app, key, { stream: true, stream_options: { include_usage: true } });
   assert.equal(response.status, 200);
   assert.match(response.headers.get("Content-Type") ?? "", /text\/event-stream/);
@@ -146,20 +146,20 @@ test("streams OpenAI chunks over SSE with a usage chunk when requested", async (
   assert.equal(usageFrame.usage.completion_tokens, 5);
   assert.equal(usageFrame.paymesh.charge, 9);
   assert.equal(frames.at(-2).choices[0].finish_reason, "stop");
-  assert.equal(deps.store.getUsage(session.address)?.completionTokens, 5n);
-  assert.equal(deps.ledger.held(session.address), 0n);
+  assert.equal((await deps.store.getUsage(session.address))?.completionTokens, 5n);
+  assert.equal(await heldOn(deps, session), 0n);
 });
 
 test("streaming upstream failure sends an error event and records nothing", async () => {
-  const { app, deps, session, key } = setup({ mock: { reply: "a b c", failAfter: 1 } });
+  const { app, deps, session, key } = await setup({ mock: { reply: "a b c", failAfter: 1 } });
   const events = sseEvents(await (await chat(app, key, { stream: true })).text());
   assert.equal(events.at(-1), "[DONE]");
   assert.equal(JSON.parse(events.at(-2)!).error.code, "upstream_error");
-  assert.equal(deps.store.getUsage(session.address), null);
+  assert.equal((await deps.store.getUsage(session.address)), null);
 });
 
 test("rate limits per key", async () => {
-  const { app, key } = setup({ rateLimit: 2 });
+  const { app, key } = await setup({ rateLimit: 2 });
   assert.equal((await chat(app, key, {})).status, 200);
   assert.equal((await chat(app, key, {})).status, 200);
   const limited = await chat(app, key, {});
@@ -168,7 +168,7 @@ test("rate limits per key", async () => {
 });
 
 test("logs token counts and divergence but never prompt or completion content", async () => {
-  const { app, key } = setup({ mock: { reply: "zebra stripes", reportedPromptTokens: 20 } });
+  const { app, key } = await setup({ mock: { reply: "zebra stripes", reportedPromptTokens: 20 } });
   const lines: string[] = [];
   const original = console.log;
   console.log = (...args: unknown[]) => lines.push(args.join(" "));

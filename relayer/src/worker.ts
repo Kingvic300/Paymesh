@@ -7,6 +7,9 @@ import type { ModelUsageRecord, Store, UsageRecord } from "./store";
 
 const BPS = 10_000n;
 const RATE_DENOMINATOR = 1_000_000n;
+/** How long one worker keeps a session to itself. Longer than any function may run, so a claim never lapses mid-settlement. */
+const CLAIM_SECS = 900;
+const RATE_WINDOW_SECS = 60;
 
 export type SettleOutcome =
   | { status: "settled"; signature: string; lines: UsageLine[] }
@@ -46,7 +49,8 @@ export class SettlementWorker {
     if (this.running) return outcomes;
     this.running = true;
     try {
-      for (const usage of this.deps.store.unsettled()) {
+      await this.deps.store.sweep(this.deps.nowSecs(), RATE_WINDOW_SECS);
+      for (const usage of await this.deps.store.unsettled()) {
         outcomes.set(usage.sessionPubkey, await this.attempt(usage));
       }
     } finally {
@@ -55,13 +59,18 @@ export class SettlementWorker {
     return outcomes;
   }
 
+  /** One session now, if it is due, without waiting for the next tick. */
+  async settle(session: string): Promise<SettleOutcome> {
+    const usage = await this.deps.store.getUsage(session);
+    return usage && usage.settledAt === null ? this.attempt(usage) : { status: "skipped" };
+  }
+
   /** A session whose chain reads fail is tried again next tick. It must not stop the others, or the relayer. */
   private async attempt(usage: UsageRecord): Promise<SettleOutcome> {
     try {
       return await this.process(usage);
     } catch (error) {
       const kind = error instanceof Error ? error.name : typeof error;
-      this.deps.ledger.endSettle(usage.sessionPubkey);
       console.error(JSON.stringify({ event: "check_failed", session: usage.sessionPubkey, kind }));
       return { status: "failed", error: kind };
     }
@@ -98,11 +107,28 @@ export class SettlementWorker {
     const trigger = this.trigger(usage, session, pending, now);
     if (!trigger) return { status: "skipped" };
 
-    ledger.beginSettle(key);
-    // Let in-flight requests record their usage first, unless expiry is close.
-    if (ledger.held(key) > 0n && trigger !== "expiry") return { status: "waiting" };
+    const until = this.deps.nowSecs() + CLAIM_SECS;
+    // Another worker may have it already, or have settled it since the list was read.
+    if (!(await store.claimSettle(key, this.deps.nowSecs(), until))) return { status: "skipped" };
+    let waiting = false;
+    try {
+      const outcome = await this.settleClaimed(usage, session, trigger);
+      waiting = outcome.status === "waiting";
+      return outcome;
+    } finally {
+      // Without this a session whose settlement failed would take no more requests.
+      await store.releaseSettle(key, until, waiting);
+    }
+  }
 
-    const final = store.getUsage(key) ?? usage;
+  private async settleClaimed(usage: UsageRecord, session: SessionState, trigger: Trigger): Promise<SettleOutcome> {
+    const { chain, store, ledger } = this.deps;
+    const key = usage.sessionPubkey;
+    const { usage: latest, held } = await store.account(key, this.deps.nowSecs());
+    // Let in-flight requests record their usage first, unless expiry is close.
+    if (held > 0n && trigger !== "expiry") return { status: "waiting" };
+
+    const final = latest ?? usage;
     const finalModels = await ledger.fetchModels(final.models.map((line) => line.modelId));
     const unbillableLines = final.models.filter((line) => !finalModels.get(line.modelId)?.isActive);
     if (unbillableLines.length > 0) {
@@ -118,8 +144,7 @@ export class SettlementWorker {
     );
     try {
       const signature = await chain.settle({ session, lines });
-      store.markSettled(key, signature, this.deps.nowSecs());
-      ledger.endSettle(key);
+      await store.markSettled(key, signature, this.deps.nowSecs());
       console.log(
         JSON.stringify({
           event: "settled",
@@ -137,15 +162,15 @@ export class SettlementWorker {
     } catch (error) {
       const raw = error instanceof Error ? error.message : String(error);
       const message = this.deps.redact ? this.deps.redact(raw) : raw;
-      store.recordSettleError(key, message);
-      ledger.endSettle(key);
+      await store.recordSettleError(key, message);
       console.error(JSON.stringify({ event: "settle_failed", session: key, trigger, error: message }));
       return { status: "failed", error: message };
     }
   }
 
-  private unbillable(key: string, reason: string): SettleOutcome {
-    this.deps.store.markUnbillable(key, reason, this.deps.nowSecs());
+  private async unbillable(key: string, reason: string): Promise<SettleOutcome> {
+    // Gone from the chain can also mean that another worker is settling it this moment.
+    if (!(await this.deps.store.markUnbillable(key, reason, this.deps.nowSecs()))) return { status: "skipped" };
     console.error(JSON.stringify({ event: "unbillable", session: key, reason }));
     return { status: "unbillable", reason };
   }

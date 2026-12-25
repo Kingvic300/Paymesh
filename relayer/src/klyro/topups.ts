@@ -37,7 +37,7 @@ export class TopUps {
     if (amount < MIN_TOPUP || amount > MAX_TOPUP) {
       throw invalidRequest(`amount must be from ${fromBaseUnits(MIN_TOPUP)} to ${fromBaseUnits(MAX_TOPUP)} USDC`);
     }
-    if (store.topUpsFor(wallet).filter((topUp) => topUp.status === "waiting").length >= MAX_WAITING) {
+    if ((await store.topUpsFor(wallet)).filter((topUp) => topUp.status === "waiting").length >= MAX_WAITING) {
       throw new ApiError(429, "rate_limit_error", "too_many_topups", "too many unpaid top-ups. Pay one or let it expire");
     }
     // Asked of Klyro itself, not read from config: real dollars must never buy test tokens.
@@ -50,13 +50,13 @@ export class TopUps {
       .createRequest({ amount: fromBaseUnits(amount), idempotencyKey: id, expiresInSecs: REQUEST_TTL_SECS })
       .catch(() => null);
     if (!request) throw klyroDown();
-    store.insertTopUp({ id, requestId: request.id, ownerPubkey: wallet, amount, createdAt: nowSecs() });
-    return store.getTopUp(id)!;
+    await store.insertTopUp({ id, requestId: request.id, ownerPubkey: wallet, amount, createdAt: nowSecs() });
+    return (await store.getTopUp(id))!;
   }
 
   /** Moves every unfinished top-up as far as it can go. */
   async tick(): Promise<void> {
-    for (const topUp of this.deps.store.unfinishedTopUps()) await this.advance(topUp.id);
+    for (const topUp of await this.deps.store.unfinishedTopUps()) await this.advance(topUp.id);
   }
 
   async advance(id: string): Promise<TopUpRecord | null> {
@@ -67,47 +67,47 @@ export class TopUps {
       try {
         await this.step(id);
       } catch (error) {
-        store.setTopUpError(id, error instanceof Error ? error.name : "error");
+        await store.setTopUpError(id, error instanceof Error ? error.name : "error");
         console.error(JSON.stringify({ event: "topup_failed", topup: id, kind: error instanceof Error ? error.name : typeof error }));
       } finally {
         this.busy.delete(id);
       }
     }
-    return store.getTopUp(id);
+    return await store.getTopUp(id);
   }
 
   private async step(id: string): Promise<void> {
     const { klyro, treasury, store, settleTo, nowSecs } = this.deps;
-    let topUp = store.getTopUp(id);
+    let topUp = await store.getTopUp(id);
 
     if (topUp?.status === "waiting") {
       const request = await klyro.getRequest(topUp.requestId);
       if (request.status === "failed" || request.status === "expired" || request.status === "refunded") {
-        store.closeTopUp(id, request.status);
+        await store.closeTopUp(id, request.status);
         return;
       }
       if (request.status !== "paid") return;
       const received = toBaseUnits(request.receivedAmount ?? "0");
       const refunded = toBaseUnits(request.refundedAmount || "0");
       if (request.asset !== "USDC" || request.to !== settleTo || refunded > 0n || received < topUp.amount) {
-        store.setTopUpError(id, "payment does not match the request");
+        await store.setTopUpError(id, "payment does not match the request");
         return;
       }
-      store.markTopUpPaid(id);
-      topUp = store.getTopUp(id);
+      await store.markTopUpPaid(id);
+      topUp = await store.getTopUp(id);
     }
 
     if (topUp?.status === "sending") {
       const status = await treasury.status(topUp.signature!, topUp.lastValidBlockHeight!);
-      if (status === "confirmed") store.markTopUpDelivered(id, nowSecs());
-      else if (status !== "pending") store.retryTopUp(id, `transfer ${status}`);
+      if (status === "confirmed") await store.markTopUpDelivered(id, topUp.signature!, nowSecs());
+      else if (status !== "pending") await store.retryTopUp(id, topUp.signature!, `transfer ${status}`);
       return;
     }
 
     if (topUp?.status === "paid") {
       const payout = await treasury.sign(topUp.ownerPubkey as Address, topUp.amount);
       // Stored before sending. After a crash the signature says whether it landed, so nobody is paid twice.
-      store.markTopUpSending(id, payout.signature, payout.lastValidBlockHeight);
+      await store.markTopUpSending(id, payout.signature, payout.lastValidBlockHeight);
       await treasury.broadcast(payout.wire);
     }
   }

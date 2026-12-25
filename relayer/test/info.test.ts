@@ -4,12 +4,12 @@ import { test } from "node:test";
 import { createApp } from "../src/app";
 import { fakeChain, issueKey, model, NOW_SECS, openSession, randomAddress, testConfig, testDeps } from "./helpers";
 
-function setup() {
+async function setup() {
   const chain = fakeChain();
   const config = testConfig({
     models: [...testConfig().models, { id: 3, alias: "unregistered", upstream: "x", provider: null, available: true }],
   });
-  const deps = testDeps({ chain, config });
+  const deps = await testDeps({ chain, config });
   return { chain, deps, app: createApp(deps) };
 }
 
@@ -19,7 +19,7 @@ async function get(app: ReturnType<typeof createApp>, path: string, key?: string
 }
 
 test("lists registered models with raw on-chain rates", async () => {
-  const { app, chain } = setup();
+  const { app, chain } = await setup();
   chain.models.set(2, model(2, { promptRate: 590_000n, completionRate: 790_000n, pendingPromptRate: 600_000n, pendingCompletionRate: 800_000n, effectiveAt: 1_800_003_600n }));
   const { status, body } = await get(app, "/v1/models");
   assert.equal(status, 200);
@@ -45,17 +45,17 @@ test("lists registered models with raw on-chain rates", async () => {
 });
 
 test("session/current requires an API key", async () => {
-  const { app } = setup();
+  const { app } = await setup();
   const { status, body } = await get(app, "/v1/session/current");
   assert.equal(status, 401);
   assert.equal(body.error.code, "invalid_api_key");
 });
 
 test("session/current reports cap, pending usage, and remaining budget", async () => {
-  const { app, chain, deps } = setup();
+  const { app, chain, deps } = await setup();
   const session = openSession(chain, randomAddress(), { reservedAmount: 1_000_000n });
-  const key = issueKey(deps, session);
-  deps.store.addUsage(session.address, 1, 1_000, 500, 1_100, NOW_SECS);
+  const key = await issueKey(deps, session);
+  await deps.store.addUsage(session.address, 1, 1_000, 500, 1_100, NOW_SECS);
 
   const { status, body } = await get(app, "/v1/session/current", key);
   assert.equal(status, 200);
@@ -72,38 +72,38 @@ test("session/current reports cap, pending usage, and remaining budget", async (
 });
 
 test("pending usage is priced at the higher pending rate during a timelock", async () => {
-  const { app, chain, deps } = setup();
+  const { app, chain, deps } = await setup();
   chain.models.set(1, model(1, { pendingPromptRate: 540_000n, pendingCompletionRate: 1_100_000n, effectiveAt: chain.clock.now + 3_600n }));
   const session = openSession(chain, randomAddress());
-  const key = issueKey(deps, session);
-  deps.store.addUsage(session.address, 1, 1_000_000, 0, 1_000_000, NOW_SECS);
+  const key = await issueKey(deps, session);
+  await deps.store.addUsage(session.address, 1, 1_000_000, 0, 1_000_000, NOW_SECS);
   const { body } = await get(app, "/v1/session/current", key);
   assert.equal(body.pending, 540_000);
 });
 
 test("session/current explains closed, settled, expired, and inactive-model sessions", async () => {
-  const { app, chain, deps } = setup();
+  const { app, chain, deps } = await setup();
 
   const reclaimed = openSession(chain, randomAddress());
-  const reclaimedKey = issueKey(deps, reclaimed);
+  const reclaimedKey = await issueKey(deps, reclaimed);
   chain.sessions.delete(reclaimed.address);
   assert.equal((await get(app, "/v1/session/current", reclaimedKey)).body.error.code, "no_active_session");
 
   const settled = openSession(chain, randomAddress());
-  const settledKey = issueKey(deps, settled);
-  deps.store.addUsage(settled.address, 1, 1, 1, 1, NOW_SECS);
-  deps.store.markSettled(settled.address, "sig", NOW_SECS);
+  const settledKey = await issueKey(deps, settled);
+  await deps.store.addUsage(settled.address, 1, 1, 1, 1, NOW_SECS);
+  await deps.store.markSettled(settled.address, "sig", NOW_SECS);
   const settledResponse = await get(app, "/v1/session/current", settledKey);
   assert.equal(settledResponse.status, 402);
   assert.equal(settledResponse.body.error.code, "session_expired");
 
   const expired = openSession(chain, randomAddress(), { expiresAt: chain.clock.now });
-  assert.equal((await get(app, "/v1/session/current", issueKey(deps, expired))).body.error.code, "session_expired");
+  assert.equal((await get(app, "/v1/session/current", await issueKey(deps, expired))).body.error.code, "session_expired");
 
   chain.models.set(2, model(2, { isActive: false }));
   const inactive = openSession(chain, randomAddress(), { allowedModels: [2] });
   // The session itself stays readable; requests for the inactive model are refused.
-  const inactiveKey = issueKey(deps, inactive);
+  const inactiveKey = await issueKey(deps, inactive);
   assert.equal((await get(app, "/v1/session/current", inactiveKey)).status, 200);
   const chat = await app.request("/v1/chat/completions", {
     method: "POST",

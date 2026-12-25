@@ -40,7 +40,7 @@ async function setup(options: { network?: string } = {}) {
   const config = testConfig({
     klyro: { apiUrl: "https://klyro.test", apiKey: "k", webhookSecret: SECRET, appId: "app_test", settleTo: SETTLE_TO, treasuryKeypair: "unused", usdcMint: "unused" },
   });
-  const deps = testDeps({ config });
+  const deps = await testDeps({ config });
   deps.topUps = new TopUps({ klyro, treasury, store: deps.store, settleTo: SETTLE_TO, network: "testnet", nowSecs: () => NOW_SECS });
   const app = createApp(deps);
   const alice = await testWallet();
@@ -62,7 +62,7 @@ test("a paid top-up sends the same USDC to the wallet that asked", async () => {
   await topUps.tick();
   assert.deepEqual(sent, [{ to: alice.address, amount: 10_000_000n }]);
   await topUps.tick();
-  assert.equal(deps.store.getTopUp(id)!.status, "delivered");
+  assert.equal((await deps.store.getTopUp(id))!.status, "delivered");
   await topUps.tick();
   assert.equal(sent.length, 1);
 });
@@ -73,7 +73,7 @@ test("real money cannot buy test tokens: a network mismatch opens no payment", a
   assert.equal(response.status, 503);
   assert.equal(((await response.json()) as any).error.code, "topups_off");
   assert.equal(requests.size, 0);
-  assert.equal(deps.store.topUpsFor(alice.address).length, 0);
+  assert.equal((await deps.store.topUpsFor(alice.address)).length, 0);
 });
 
 test("a failed broadcast is not sent again until the first transfer can no longer land", async () => {
@@ -82,15 +82,15 @@ test("a failed broadcast is not sent again until the first transfer can no longe
   pay(id);
   chain.failBroadcast = true;
   await topUps.tick();
-  assert.equal(deps.store.getTopUp(id)!.status, "sending");
-  assert.ok(!deps.store.getTopUp(id)!.lastError!.includes("secret"));
+  assert.equal((await deps.store.getTopUp(id))!.status, "sending");
+  assert.ok(!(await deps.store.getTopUp(id))!.lastError!.includes("secret"));
   chain.failBroadcast = false;
   chain.status = "pending";
   await topUps.tick();
   assert.equal(chain.signed, 1);
   chain.status = "expired";
   await topUps.tick();
-  assert.equal(deps.store.getTopUp(id)!.status, "paid");
+  assert.equal((await deps.store.getTopUp(id))!.status, "paid");
   await topUps.tick();
   assert.equal(chain.signed, 2);
   assert.equal(sent.length, 1);
@@ -112,7 +112,7 @@ test("a payment that does not match the request is held back", async () => {
     Object.assign(requests.get(`req-${id}`)!, change);
     await topUps.tick();
     assert.equal(sent.length, 0);
-    assert.equal(deps.store.getTopUp(id)!.status, "waiting");
+    assert.equal((await deps.store.getTopUp(id))!.status, "waiting");
   }
 });
 
@@ -121,8 +121,8 @@ test("an expired request closes the top-up", async () => {
   const { id } = (await (await open()).json()) as any;
   requests.get(`req-${id}`)!.status = "expired";
   await topUps.tick();
-  assert.equal(deps.store.getTopUp(id)!.status, "closed");
-  assert.equal(deps.store.unfinishedTopUps().length, 0);
+  assert.equal((await deps.store.getTopUp(id))!.status, "closed");
+  assert.equal((await deps.store.unfinishedTopUps()).length, 0);
 });
 
 test("amounts are bounded and unpaid top-ups are limited", async () => {
@@ -157,7 +157,7 @@ test("webhooks need a fresh, matching signature", async () => {
 });
 
 test("top-ups are off without configuration, and a partial one is refused", async () => {
-  const app = createApp(testDeps());
+  const app = createApp(await testDeps());
   const alice = await testWallet();
   const response = await app.request("/v1/topups", { method: "POST", headers: await signedHeaders(alice, "POST", "/v1/topups"), body: '{"amount":"5"}' });
   assert.equal(response.status, 503);

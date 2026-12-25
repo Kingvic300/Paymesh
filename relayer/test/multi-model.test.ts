@@ -6,11 +6,11 @@ import { MockProvider } from "../src/providers/mock";
 import { SettlementWorker } from "../src/worker";
 import { fakeChain, issueKey, model, openSession, randomAddress, testConfig, testDeps } from "./helpers";
 
-function setup(allowedModels = [1, 2], configOverrides = {}) {
+async function setup(allowedModels = [1, 2], configOverrides = {}) {
   const chain = fakeChain();
-  const deps = testDeps({ chain, config: testConfig(configOverrides), provider: new MockProvider({ reply: "one two three" }) });
+  const deps = await testDeps({ chain, config: testConfig(configOverrides), provider: new MockProvider({ reply: "one two three" }) });
   const session = openSession(chain, randomAddress(), { allowedModels });
-  return { app: createApp(deps), deps, chain, session, key: issueKey(deps, session) };
+  return { app: createApp(deps), deps, chain, session, key: await issueKey(deps, session) };
 }
 
 function chat(app: ReturnType<typeof createApp>, key: string, model: string) {
@@ -22,12 +22,12 @@ function chat(app: ReturnType<typeof createApp>, key: string, model: string) {
 }
 
 test("one session can be used with every model it allows", async () => {
-  const { app, deps, session, key } = setup();
+  const { app, deps, session, key } = await setup();
   assert.equal((await chat(app, key, "deepseek-v3")).status, 200);
   assert.equal((await chat(app, key, "llama-3.3-70b")).status, 200);
   assert.equal((await chat(app, key, "deepseek-v3")).status, 200);
 
-  const usage = deps.store.getUsage(session.address)!;
+  const usage = (await deps.store.getUsage(session.address))!;
   assert.equal(usage.requests, 3);
   assert.deepEqual(
     usage.models.map((line) => [line.modelId, line.promptTokens, line.completionTokens]),
@@ -39,14 +39,14 @@ test("one session can be used with every model it allows", async () => {
 });
 
 test("each model is charged at its own rate", async () => {
-  const { app, key } = setup();
+  const { app, key } = await setup();
   // 7 prompt + 3 completion tokens: deepseek (270k/1.1M) costs 5, llama (590k/790k) costs 6.
   assert.equal((await chat(app, key, "deepseek-v3")).headers.get("X-Paymesh-Charge"), "5");
   assert.equal((await chat(app, key, "llama-3.3-70b")).headers.get("X-Paymesh-Charge"), "6");
 });
 
 test("models outside the session's set are refused with the allowed list", async () => {
-  const { app, key } = setup([1]);
+  const { app, key } = await setup([1]);
   const response = await chat(app, key, "llama-3.3-70b");
   assert.equal(response.status, 403);
   const error = ((await response.json()) as any).error;
@@ -55,7 +55,7 @@ test("models outside the session's set are refused with the allowed list", async
 });
 
 test("session/current reports usage per model", async () => {
-  const { app, key } = setup();
+  const { app, key } = await setup();
   await chat(app, key, "deepseek-v3");
   await chat(app, key, "llama-3.3-70b");
   const body = (await (await app.request("/v1/session/current", { headers: { Authorization: `Bearer ${key}` } })).json()) as any;
@@ -68,10 +68,10 @@ test("session/current reports usage per model", async () => {
 });
 
 test("settlement submits one line per model in a single transaction", async () => {
-  const { app, deps, chain, session, key } = setup();
+  const { app, deps, chain, session, key } = await setup();
   await chat(app, key, "deepseek-v3");
   await chat(app, key, "llama-3.3-70b");
-  deps.store.requestClose(session.address, deps.nowSecs());
+  await deps.store.requestClose(session.address, deps.nowSecs());
   const outcome = (await new SettlementWorker(deps).tick()).get(session.address);
   assert.equal(outcome?.status, "settled");
   assert.equal(chain.settlements.length, 1);
@@ -82,11 +82,11 @@ test("settlement submits one line per model in a single transaction", async () =
 });
 
 test("a model deactivated mid-session is dropped so the rest still settles", async () => {
-  const { app, deps, chain, session, key } = setup();
+  const { app, deps, chain, session, key } = await setup();
   await chat(app, key, "deepseek-v3");
   await chat(app, key, "llama-3.3-70b");
   chain.models.set(2, model(2, { isActive: false }));
-  deps.store.requestClose(session.address, deps.nowSecs());
+  await deps.store.requestClose(session.address, deps.nowSecs());
   const outcome = (await new SettlementWorker(deps).tick()).get(session.address);
   assert.equal(outcome?.status, "settled");
   assert.deepEqual(

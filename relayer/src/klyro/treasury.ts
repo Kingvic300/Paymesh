@@ -15,7 +15,7 @@ import {
   type Signature,
   signTransactionMessageWithSigners,
 } from "@solana/kit";
-import { signerFromFile } from "@solana/kit-plugin-signer";
+import { signer } from "@solana/kit-plugin-signer";
 import {
   findAssociatedTokenPda,
   getCreateAssociatedTokenIdempotentInstruction,
@@ -23,6 +23,7 @@ import {
   TOKEN_PROGRAM_ADDRESS,
 } from "@solana-program/token";
 
+import { loadSigner } from "../keypair";
 export type SignedPayout = { signature: string; wire: string; lastValidBlockHeight: bigint };
 export type PayoutStatus = "confirmed" | "failed" | "expired" | "pending";
 
@@ -38,7 +39,7 @@ export interface Treasury {
 const USDC_DECIMALS = 6;
 
 export async function createTreasury(options: { rpcUrl: string; keypair: string; usdcMint: string }): Promise<Treasury> {
-  const { payer } = await createClient().use(signerFromFile(options.keypair));
+  const { payer } = await createClient().use(signer(await loadSigner(options.keypair, "KLYRO_TREASURY_KEYPAIR")));
   const rpc = createSolanaRpc(options.rpcUrl);
   const mint = address(options.usdcMint);
   const ataOf = async (owner: Address) =>

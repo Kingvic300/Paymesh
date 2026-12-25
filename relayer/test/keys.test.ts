@@ -8,7 +8,7 @@ import { fakeChain, NOW_SECS, openSession, randomAddress, signedHeaders, testDep
 
 async function setup() {
   const chain = fakeChain();
-  const deps = testDeps({ chain });
+  const deps = await testDeps({ chain });
   const app = createApp(deps);
   const alice = await testWallet();
   const session = openSession(chain, alice.address);
@@ -35,7 +35,7 @@ test("creates a session-bound key, returns plaintext once, stores only the hash"
   assert.match(created.key, /^brk_live_[A-Za-z0-9_-]{43}$/);
   assert.equal(created.session, session.address);
 
-  const stored = deps.store.findKeyByHash(hashKey(created.key));
+  const stored = (await deps.store.findKeyByHash(hashKey(created.key)));
   assert.equal(stored?.ownerPubkey, alice.address);
   assert.equal(stored?.sessionPubkey, session.address);
   assert.notEqual(stored?.hash, created.key);
@@ -114,7 +114,7 @@ test("revocation is immediate and scoped to the owner", async () => {
     id: string;
     key: string;
   };
-  assert.equal(verifyApiKey(deps.store, `Bearer ${created.key}`).id, created.id);
+  assert.equal((await verifyApiKey(deps.store, `Bearer ${created.key}`)).id, created.id);
 
   const attacker = await testWallet();
   const path = `/v1/keys/${created.id}`;
@@ -123,15 +123,15 @@ test("revocation is immediate and scoped to the owner", async () => {
 
   const revoked = await app.request(path, { method: "DELETE", headers: await signedHeaders(alice, "DELETE", path) });
   assert.equal(revoked.status, 200);
-  assert.throws(() => verifyApiKey(deps.store, `Bearer ${created.key}`), (e: ApiError) => e.code === "key_revoked");
+  await assert.rejects(verifyApiKey(deps.store, `Bearer ${created.key}`), (e: ApiError) => e.code === "key_revoked");
 
   const again = await app.request(path, { method: "DELETE", headers: await signedHeaders(alice, "DELETE", path) });
   assert.equal(again.status, 404);
 });
 
-test("bearer keys must be present, well formed, and known", () => {
-  const { store } = testDeps();
+test("bearer keys must be present, well formed, and known", async () => {
+  const { store } = await testDeps();
   for (const header of [undefined, "Bearer nope", "brk_live_abc", "Bearer brk_live_unknown"]) {
-    assert.throws(() => verifyApiKey(store, header), (e: ApiError) => e.status === 401 && e.code === "invalid_api_key");
+    await assert.rejects(verifyApiKey(store, header), (e: ApiError) => e.status === 401 && e.code === "invalid_api_key");
   }
 });

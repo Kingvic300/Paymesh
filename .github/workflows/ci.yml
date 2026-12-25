@@ -82,3 +82,6 @@ jobs:
 
       - name: Test
         run: pnpm test
+
+      - name: Build for Vercel
+        run: node scripts/build-vercel.mjs

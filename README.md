@@ -53,7 +53,7 @@ flowchart LR
     subgraph Solana
         P[Paymesh program<br/>Anchor 1.2]
     end
-    R[Relayer<br/>Hono + SQLite]
+    R[Relayer<br/>Hono + SQLite or Turso]
     U[Upstream models<br/>OpenRouter, DeepSeek]
 
     W -- deposit, withdraw,<br/>open and reclaim sessions --> P
@@ -173,10 +173,31 @@ instruction to toggle the pause flag.
 
 ```sh
 anchor build --arch v3 && cargo test   # program: 196 LiteSVM tests
-pnpm typecheck && pnpm test            # relayer: 113 tests, CLI: 25 tests
+pnpm typecheck && pnpm test            # relayer: 165 tests, CLI: 27 tests
 ```
 
 CI runs both on every pull request.
+
+## Deploy to Vercel
+
+One Vercel project serves the site and the relayer from the same address. `vercel.json` runs
+`scripts/build-vercel.mjs`, which builds the site and bundles the relayer into one function.
+
+1. Import the repository into Vercel. Leave the root directory and the build settings as they are.
+2. Create a [Turso](https://turso.tech) database, on its own or through Vercel's integration. Functions
+   have no disk, so keys, usage and holds live there. Put it in the same region as the function.
+3. Set the variables listed in `.env.vercel.example`, then deploy. `/health` lists the models when it works.
+
+Run one relayer per signer: two databases cannot see each other's usage. Stop a local relayer that uses the
+same keypair, and create API keys again, since they are in the old database.
+
+Settlement runs after a reply that reaches the threshold, when a session is closed, and in rounds at most
+once a minute while the site or API is in use. With no visitors only the daily cron job is left, so a session
+with an expiry can lapse unbilled: its owner gets the full reservation back and the operator is not paid. On a
+Vercel plan that allows it, change the schedule in `vercel.json` to `* * * * *`; otherwise have any
+scheduler request `/api/cron` with `Authorization: Bearer <CRON_SECRET>` every few minutes.
+
+Vercel limits a request to 4.5 MB and a reply to 5 minutes on its free plan.
 
 ## Run locally
 

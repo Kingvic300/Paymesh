@@ -10,10 +10,10 @@ const SECRET = "activity log must never keep this prompt";
 
 async function setup() {
   const chain = fakeChain();
-  const deps = testDeps({ chain, provider: new MockProvider({ reply: "one two three" }) });
+  const deps = await testDeps({ chain, provider: new MockProvider({ reply: "one two three" }) });
   const alice = await testWallet();
   const session = openSession(chain, alice.address, { allowedModels: [1, 2] });
-  const key = issueKey(deps, session);
+  const key = await issueKey(deps, session);
   return { app: createApp(deps), deps, alice, session, key };
 }
 
@@ -48,9 +48,9 @@ test("each served request is logged with its model, tokens, charge, and client, 
 
 test("failed upstream requests are not logged", async () => {
   const chain = fakeChain();
-  const deps = testDeps({ chain, provider: new MockProvider({ failAfter: 0 }) });
+  const deps = await testDeps({ chain, provider: new MockProvider({ failAfter: 0 }) });
   const session = openSession(chain, (await testWallet()).address);
-  const key = issueKey(deps, session);
+  const key = await issueKey(deps, session);
   const app = createApp(deps);
   assert.equal((await chat(app, key, "deepseek-v3")).status, 502);
   const body = (await (await app.request("/v1/session/requests", { headers: { Authorization: `Bearer ${key}` } })).json()) as any;

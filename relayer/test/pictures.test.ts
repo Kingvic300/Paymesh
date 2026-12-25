@@ -6,7 +6,7 @@ import { countPromptTokens, MockProvider, TOKENS_PER_IMAGE } from "../src/provid
 import { OpenAICompatibleProvider } from "../src/providers/openai";
 import { ModelStatus } from "../src/providers/status";
 import type { ChatRequest, Provider } from "../src/providers/types";
-import { fakeChain, issueKey, openSession, randomAddress, testConfig, testDeps } from "./helpers";
+import { fakeChain, heldOn, issueKey, openSession, randomAddress, testConfig, testDeps } from "./helpers";
 
 const PNG = "data:image/png;base64,iVBORw0KGgo=";
 const models = testConfig().models.map((model) => ({ ...model, provider: "up" }));
@@ -33,9 +33,9 @@ async function setup(inner: Provider = new MockProvider()) {
   };
   const chain = fakeChain();
   const config = testConfig({ models });
-  const deps = testDeps({ chain, config, status, provider, providers: new Map([["up", provider]]) });
+  const deps = await testDeps({ chain, config, status, provider, providers: new Map([["up", provider]]) });
   const session = openSession(chain, randomAddress(), { reservedAmount: 10_000_000n, allowedModels: [1, 2] });
-  const key = issueKey(deps, session);
+  const key = await issueKey(deps, session);
   const app = createApp(deps);
   const chat = (body: Record<string, unknown>) =>
     app.request("/v1/chat/completions", {
@@ -72,7 +72,7 @@ test("a text-only model refuses pictures before anything is held or charged", as
   assert.equal(response.status, 400);
   assert.equal(((await response.json()) as any).error.code, "pictures_not_supported");
   assert.equal(seen.length, 0);
-  assert.equal(deps.ledger.held(session.address), 0n);
+  assert.equal(await heldOn(deps, session), 0n);
   const words = await chat({ model: "llama-3.3-70b", messages: [{ role: "user", content: "hi" }] });
   assert.equal(words.status, 200);
   assert.equal(seen[0]!.draws, undefined);

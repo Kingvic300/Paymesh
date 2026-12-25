@@ -7,7 +7,7 @@ import { charge, effectiveRates } from "../src/pricing";
 import { fakeChain, model, testDeps } from "./helpers";
 
 test("health reports cluster and provider", async () => {
-  const app = createApp(testDeps());
+  const app = createApp(await testDeps());
   const response = await app.request("/health");
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {

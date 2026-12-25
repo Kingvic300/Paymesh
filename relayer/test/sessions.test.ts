@@ -6,10 +6,10 @@ import { fakeChain, issueKey, NOW_SECS, openSession, signedHeaders, testDeps, te
 
 async function setup() {
   const chain = fakeChain();
-  const deps = testDeps({ chain });
+  const deps = await testDeps({ chain });
   const alice = await testWallet();
   const session = openSession(chain, alice.address, { allowedModels: [1, 2] });
-  issueKey(deps, session);
+  await issueKey(deps, session);
   return { app: createApp(deps), deps, chain, alice, session };
 }
 
@@ -32,7 +32,7 @@ test("the dashboard origin may call the API from a browser", async () => {
 
 test("lists the wallet's sessions with per-model usage and settlement status", async () => {
   const { app, deps, alice, session } = await setup();
-  deps.store.addUsage(session.address, 1, 1_000_000, 0, 0, NOW_SECS);
+  await deps.store.addUsage(session.address, 1, 1_000_000, 0, 0, NOW_SECS);
   const response = await app.request("/v1/sessions", { headers: await signedHeaders(alice, "GET", "/v1/sessions") });
   assert.equal(response.status, 200);
   const [entry] = ((await response.json()) as any).data;
@@ -43,7 +43,7 @@ test("lists the wallet's sessions with per-model usage and settlement status", a
   assert.equal(entry.remaining, 5_000_000 - 270_000);
   assert.equal(entry.settle_signature, null);
 
-  deps.store.markSettled(session.address, "sig-xyz", NOW_SECS);
+  await deps.store.markSettled(session.address, "sig-xyz", NOW_SECS);
   const after = ((await (await app.request("/v1/sessions", { headers: await signedHeaders(alice, "GET", "/v1/sessions") })).json()) as any).data[0];
   assert.equal(after.settle_signature, "sig-xyz");
 });
@@ -64,7 +64,7 @@ test("the owner can close a session without its API key", async () => {
   const path = `/v1/sessions/${session.address}/close`;
   const response = await app.request(path, { method: "POST", headers: await signedHeaders(alice, "POST", path) });
   assert.equal(response.status, 202);
-  assert.equal(deps.store.getUsage(session.address)?.closeRequested, true);
+  assert.equal((await deps.store.getUsage(session.address))?.closeRequested, true);
 });
 
 test("session endpoints require a wallet signature", async () => {

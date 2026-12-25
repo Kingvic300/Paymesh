@@ -1,11 +1,11 @@
 import { type Address, createClient } from "@solana/kit";
 import { solanaRpc } from "@solana/kit-plugin-rpc";
-import { signerFromFile } from "@solana/kit-plugin-signer";
+import { signer } from "@solana/kit-plugin-signer";
 import { findAssociatedTokenPda } from "@solana-program/token";
 import {
   paymeshProgram,
   fetchConfig,
-  fetchMaybeModel,
+  fetchAllMaybeModel,
   fetchMaybeSession,
   fetchVault,
   findConfigPda,
@@ -15,6 +15,7 @@ import {
   withModelAccounts,
 } from "@paymesh/client";
 
+import { loadSigner } from "../keypair";
 import { retryRead } from "./retry";
 import type { Chain, ModelState, SessionState, SettleInput } from "./types";
 
@@ -22,7 +23,7 @@ const CLOCK_TTL_MS = 30_000;
 
 export async function createKitChain(options: { rpcUrl: string; relayerKeypair: string }): Promise<Chain> {
   const client = await createClient()
-    .use(signerFromFile(options.relayerKeypair))
+    .use(signer(await loadSigner(options.relayerKeypair, "RELAYER_KEYPAIR")))
     .use(solanaRpc({ rpcUrl: options.rpcUrl }))
     .use(paymeshProgram());
   const { rpc } = client;
@@ -45,12 +46,21 @@ export async function createKitChain(options: { rpcUrl: string; relayerKeypair: 
   }
 
   async function getModel(modelId: number): Promise<ModelState | null> {
-    const [key] = await findModelPda({ modelId });
-    const account = await retryRead(() => fetchMaybeModel(rpc, key));
-    if (!account.exists) return null;
-    const { promptRate, completionRate, pendingPromptRate, pendingCompletionRate, effectiveAt, isActive } =
-      account.data;
-    return { modelId, promptRate, completionRate, pendingPromptRate, pendingCompletionRate, effectiveAt, isActive };
+    return (await getModels([modelId])).get(modelId) ?? null;
+  }
+
+  async function getModels(modelIds: readonly number[]): Promise<Map<number, ModelState>> {
+    if (modelIds.length === 0) return new Map();
+    const keys = await Promise.all(modelIds.map(async (modelId) => (await findModelPda({ modelId }))[0]));
+    const accounts = await retryRead(() => fetchAllMaybeModel(rpc, keys));
+    const found = new Map<number, ModelState>();
+    for (const [i, account] of accounts.entries()) {
+      if (!account.exists) continue;
+      const { promptRate, completionRate, pendingPromptRate, pendingCompletionRate, effectiveAt, isActive } = account.data;
+      const modelId = modelIds[i]!;
+      found.set(modelId, { modelId, promptRate, completionRate, pendingPromptRate, pendingCompletionRate, effectiveAt, isActive });
+    }
+    return found;
   }
 
   async function settle({ session, lines }: SettleInput): Promise<string> {
@@ -96,5 +106,5 @@ export async function createKitChain(options: { rpcUrl: string; relayerKeypair: 
     return wall() + clock.offset;
   }
 
-  return { relayer: client.payer.address, getSession, getModel, settle, now };
+  return { relayer: client.payer.address, getSession, getModel, getModels, settle, now };
 }

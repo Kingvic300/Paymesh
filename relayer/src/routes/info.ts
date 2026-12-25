@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 
 import { activity } from "../activity";
-import { type Deps, servedModels } from "../app";
+import { type Deps, later, servedModels } from "../app";
 import { verifyApiKey } from "../auth";
 import { chatAllowance } from "../chat-limit";
 import { expiryJson, jsonInt } from "../ledger";
@@ -12,8 +12,10 @@ export function infoRoutes(deps: Deps) {
   // Rates are the raw on-chain values (base units per 1,000,000 tokens), never reformatted.
   routes.get("/models", async (c) => {
     const data = [];
-    for (const alias of servedModels(deps)) {
-      const model = await deps.chain.getModel(alias.id);
+    const served = servedModels(deps);
+    const models = await deps.ledger.fetchModels(served.map((alias) => alias.id));
+    for (const alias of served) {
+      const model = models.get(alias.id);
       if (!model) continue;
       data.push({
         id: alias.alias,
@@ -35,7 +37,7 @@ export function infoRoutes(deps: Deps) {
   });
 
   routes.get("/session/current", async (c) => {
-    const key = verifyApiKey(deps.store, c.req.header("Authorization"));
+    const key = await verifyApiKey(deps.store, c.req.header("Authorization"));
     const active = await deps.ledger.resolve(key);
     const { session, usage } = active;
     return c.json({
@@ -46,7 +48,7 @@ export function infoRoutes(deps: Deps) {
       model_ids: session.allowedModels,
       cap: jsonInt(session.reservedAmount),
       pending: jsonInt(deps.ledger.pendingCharge(usage, active.models)),
-      held: jsonInt(deps.ledger.held(session.address)),
+      held: jsonInt(active.held),
       remaining: jsonInt(deps.ledger.remaining(active)),
       prompt_tokens: jsonInt(usage?.promptTokens ?? 0n),
       completion_tokens: jsonInt(usage?.completionTokens ?? 0n),
@@ -58,21 +60,22 @@ export function infoRoutes(deps: Deps) {
       })),
       requests: usage?.requests ?? 0,
       expires_at: expiryJson(session.expiresAt),
-      chat: chatAllowance(deps, key.ownerPubkey),
+      chat: await chatAllowance(deps, key.ownerPubkey),
     });
   });
 
   // Works after settlement too, so a tool can show what a finished session served.
-  routes.get("/session/requests", (c) => {
-    const key = verifyApiKey(deps.store, c.req.header("Authorization"));
-    return c.json(activity(deps, key.sessionPubkey, c.req.query("limit")));
+  routes.get("/session/requests", async (c) => {
+    const key = await verifyApiKey(deps.store, c.req.header("Authorization"));
+    return c.json(await activity(deps, key.sessionPubkey, c.req.query("limit")));
   });
 
-  // Asks the worker to settle now and release the unused reservation. The key stops working.
+  // Asks for settlement now and release the unused reservation. The key stops working.
   routes.post("/session/close", async (c) => {
-    const key = verifyApiKey(deps.store, c.req.header("Authorization"));
+    const key = await verifyApiKey(deps.store, c.req.header("Authorization"));
     const { session } = await deps.ledger.resolve(key);
-    deps.store.requestClose(session.address, deps.nowSecs());
+    await deps.store.requestClose(session.address, deps.nowSecs());
+    if (deps.settleSoon) later(deps, deps.settleSoon(session.address));
     return c.json({ session: session.address, closing: true, settle_within_secs: deps.config.workerTickSecs }, 202);
   });
 

@@ -16,7 +16,7 @@ import { FILE_ACCEPT, FILE_LIMITS, readFile, roughTokens, type TextFile, withFil
 import { errorMessage, formatUnits } from "../format";
 import { replaceCode } from "../markdown";
 import { DRAWING, persona } from "../persona";
-import { isPicture, keepPicture, loadPicture, PICTURE_ACCEPT, PICTURE_LIMITS, PICTURE_TOKENS, readPicture, sweepPictures } from "../pictures";
+import { isPicture, keepPicture, loadPicture, PICTURE_ACCEPT, PICTURE_LIMITS, PICTURE_TOKENS, readPicture, sweepPictures, toSendable } from "../pictures";
 import { useSessionUsage } from "../hooks";
 import { Purl } from "../landing/Art";
 import { type ChatPart, rememberedKey, streamChat } from "../relayer";
@@ -177,7 +177,8 @@ export function Playground({ app }: { app: AppData }) {
       const text = withFiles(turn.content, turn.files) || "(picture)";
       const ids = turn.role === "user" ? [...(turn.pictures ?? []), ...(drawn ? [drawn] : [])].slice(0, room) : [];
       if (turn.role === "user") drawn = undefined;
-      const urls = (await Promise.all(ids.map(loadPicture))).filter((url): url is string => url !== null);
+      const kept = (await Promise.all(ids.map(loadPicture))).filter((url): url is string => url !== null);
+      const urls = await Promise.all(kept.map(toSendable));
       room -= urls.length;
       out.unshift({ role: turn.role, content: urls.length > 0 ? [{ type: "text", text }, ...urls.map((url): ChatPart => ({ type: "image_url", image_url: { url } }))] : text });
     }

@@ -40,6 +40,8 @@ export interface Chain {
   relayer: Address;
   getSession(address: Address): Promise<SessionState | null>;
   getModel(modelId: number): Promise<ModelState | null>;
+  /** Several at once, in one read. Models the program does not have are left out. */
+  getModels(modelIds: readonly number[]): Promise<Map<number, ModelState>>;
   /** Submits raw token counts; the program computes the charge. Returns the signature. */
   settle(input: SettleInput): Promise<string>;
   /** Chain clock in unix seconds. */

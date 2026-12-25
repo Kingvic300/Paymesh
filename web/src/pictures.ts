@@ -82,6 +82,27 @@ export async function readPicture(file: File): Promise<string> {
   } catch {
     throw new Error(`${file.name} could not be opened. It may be damaged.`);
   }
+  return shrink(bitmap, 0.85);
+}
+
+/** The most one picture may weigh when sent. Six of these and the words fit in the 4.5 MB a Vercel function takes. */
+const SENT_CHARS = 600_000;
+
+/** A picture as it is sent: a drawn one can be a PNG of several megabytes, so big ones are shrunk first. */
+export async function toSendable(url: string): Promise<string> {
+  let sent = url;
+  for (const quality of [0.85, 0.6, 0.4]) {
+    if (sent.length <= SENT_CHARS) break;
+    try {
+      sent = shrink(await createImageBitmap(await (await fetch(url)).blob()), quality);
+    } catch {
+      return url;
+    }
+  }
+  return sent;
+}
+
+function shrink(bitmap: ImageBitmap, quality: number): string {
   const scale = Math.min(1, PICTURE_LIMITS.side / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(bitmap.width * scale));
@@ -91,7 +112,7 @@ export async function readPicture(file: File): Promise<string> {
   pen.fillRect(0, 0, canvas.width, canvas.height);
   pen.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
-  return canvas.toDataURL("image/jpeg", 0.85);
+  return canvas.toDataURL("image/jpeg", quality);
 }
 
 export async function savePicture(url: string, name: string): Promise<void> {

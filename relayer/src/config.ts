@@ -27,7 +27,7 @@ export type KlyroConfig = {
   appId: string;
   /** Stellar address that collects the payments. */
   settleTo: string;
-  /** Solana keypair file that pays the matching USDC out. */
+  /** Solana keypair, a file or its contents, that pays the matching USDC out. */
   treasuryKeypair: string;
   usdcMint: string;
 };
@@ -37,8 +37,11 @@ export type Config = {
   port: number;
   cluster: "devnet" | "localnet";
   rpcUrl: string;
+  /** A keypair file, or its contents. */
   relayerKeypair: string;
+  /** A SQLite file, or the libsql:// address of a hosted Turso database. */
   dbPath: string;
+  dbAuthToken?: string;
   models: ModelAlias[];
   settleThresholdBps: number;
   settleBeforeExpirySecs: number;
@@ -81,7 +84,8 @@ function int(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
   return value;
 }
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+/** The deployment record is read from deployments/ unless a bundle that has no such folder passes it in. */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env, record?: unknown): Config {
   const cluster = (env.CLUSTER ?? "devnet") as Config["cluster"];
   if (cluster !== "devnet" && cluster !== "localnet") throw new ConfigurationError("CLUSTER must be devnet or localnet");
   const host = env.HOST ?? "127.0.0.1";
@@ -89,10 +93,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const port = int(env, "PORT", 8787);
   if (port < 1 || port > 65_535) throw new ConfigurationError("PORT must be an integer from 1 to 65535");
 
-  const deploymentPath = env.DEPLOYMENT ?? new URL(`../../deployments/${cluster}.json`, import.meta.url);
-  let deployment;
+  let deployment: any = record;
   try {
-    deployment = JSON.parse(readFileSync(deploymentPath, "utf8"));
+    deployment ??= JSON.parse(readFileSync(env.DEPLOYMENT ?? new URL(`../../deployments/${cluster}.json`, import.meta.url), "utf8"));
   } catch {
     throw new ConfigurationError(`cannot read deployments/${cluster}.json (or DEPLOYMENT)`);
   }
@@ -128,7 +131,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     cluster,
     rpcUrl,
     relayerKeypair: env.RELAYER_KEYPAIR ?? "keys/relayer.json",
-    dbPath: env.DB_PATH ?? "relayer.db",
+    dbPath: env.DB_PATH || env.TURSO_DATABASE_URL || "relayer.db",
+    ...(env.TURSO_AUTH_TOKEN ? { dbAuthToken: env.TURSO_AUTH_TOKEN } : {}),
     models,
     settleThresholdBps: int(env, "SETTLE_THRESHOLD_BPS", 8_000),
     settleBeforeExpirySecs: int(env, "SETTLE_BEFORE_EXPIRY_SECS", 600),

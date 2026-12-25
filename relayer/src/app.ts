@@ -31,7 +31,19 @@ export type Deps = {
   topUps?: TopUps;
   /** Wall clock in unix seconds, injectable for tests. */
   nowSecs: () => number;
+  /** Keeps a function alive until work that outlives its response is done. A server needs nothing here. */
+  background?: (work: Promise<unknown>) => void;
+  /** Settles a session without waiting for the next worker tick, if it is due. */
+  settleSoon?: (session: string) => Promise<unknown>;
 };
+
+/** Runs work after the response. Failures are logged by kind only. */
+export function later(deps: Deps, work: Promise<unknown>): void {
+  const safe = work.catch((error: unknown) => {
+    console.error(JSON.stringify({ event: "background_failed", kind: error instanceof Error ? error.name : typeof error }));
+  });
+  deps.background?.(safe);
+}
 
 export const servedModels = (deps: Deps) => deps.status?.available() ?? deps.config.models.filter((model) => model.available);
 

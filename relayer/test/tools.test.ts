@@ -19,11 +19,11 @@ const TOOLS = [
 ];
 const ARGS = '{"path":"src/lib.rs"}';
 
-function setup(provider: Provider = new MockProvider({ toolCall: { name: "read_file", arguments: ARGS } })) {
+async function setup(provider: Provider = new MockProvider({ toolCall: { name: "read_file", arguments: ARGS } })) {
   const chain = fakeChain();
-  const deps = testDeps({ chain, provider });
+  const deps = await testDeps({ chain, provider });
   const session = openSession(chain, randomAddress());
-  return { app: createApp(deps), deps, session, key: issueKey(deps, session) };
+  return { app: createApp(deps), deps, session, key: await issueKey(deps, session) };
 }
 
 function chat(app: ReturnType<typeof createApp>, key: string, body: Record<string, unknown>) {
@@ -53,7 +53,7 @@ function sse(text: string) {
 }
 
 test("non-streaming responses return assembled tool calls with finish_reason tool_calls", async () => {
-  const { app, deps, session, key } = setup();
+  const { app, deps, session, key } = await setup();
   const response = await chat(app, key, { messages: firstTurn });
   assert.equal(response.status, 200);
   const body = (await response.json()) as any;
@@ -63,11 +63,11 @@ test("non-streaming responses return assembled tool calls with finish_reason too
   assert.deepEqual(choice.message.tool_calls, [
     { id: "call_mock_0", type: "function", function: { name: "read_file", arguments: ARGS } },
   ]);
-  assert.ok(deps.store.getUsage(session.address)!.completionTokens > 0n, "tool calls are billed");
+  assert.ok((await deps.store.getUsage(session.address))!.completionTokens > 0n, "tool calls are billed");
 });
 
 test("streams tool calls as OpenAI deltas: id and name first, then argument pieces", async () => {
-  const { app, key } = setup();
+  const { app, key } = await setup();
   const events = sse(await (await chat(app, key, { messages: firstTurn, stream: true })).text());
   assert.equal(events.at(-1), "[DONE]");
   const deltas = events.slice(0, -1).map((e) => JSON.parse(e).choices[0]);
@@ -79,7 +79,7 @@ test("streams tool calls as OpenAI deltas: id and name first, then argument piec
 });
 
 test("accepts the follow-up turn with assistant tool_calls and a tool result", async () => {
-  const { app, key } = setup();
+  const { app, key } = await setup();
   const response = await chat(app, key, { messages: secondTurn });
   assert.equal(response.status, 200);
   const body = (await response.json()) as any;
@@ -88,7 +88,7 @@ test("accepts the follow-up turn with assistant tool_calls and a tool result", a
 });
 
 test("rejects malformed tool messages", async () => {
-  const { app, key } = setup();
+  const { app, key } = await setup();
   const noId = await chat(app, key, { messages: [...firstTurn, { role: "tool", content: "x" }] });
   assert.equal(noId.status, 400);
   const badCall = await chat(app, key, {
@@ -140,7 +140,7 @@ test("a full agent round trip passes tools, options, and tool messages through t
     sent.push(JSON.parse(String(init.body)));
     return new Response(`${replies[sent.length - 1]!.join("\n")}\n`, { status: 200 });
   }) as unknown as typeof fetch;
-  const { app, deps, session, key } = setup(new OpenAICompatibleProvider({ baseUrl: "https://up.example/v1", apiKey: "k" }, fetchImpl));
+  const { app, deps, session, key } = await setup(new OpenAICompatibleProvider({ baseUrl: "https://up.example/v1", apiKey: "k" }, fetchImpl));
 
   const first = (await (await chat(app, key, { messages: firstTurn, tool_choice: "auto", top_p: 0.9, stream: true })).text());
   const toolDeltas = sse(first)
@@ -166,7 +166,7 @@ test("a full agent round trip passes tools, options, and tool messages through t
   assert.equal(sent[1].messages[1].content, null);
   assert.equal(sent[1].messages[2].tool_call_id, "call_1");
 
-  const usage = deps.store.getUsage(session.address)!;
+  const usage = (await deps.store.getUsage(session.address))!;
   assert.equal(usage.promptTokens, 270n);
   assert.equal(usage.completionTokens, 25n);
 });

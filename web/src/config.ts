@@ -46,8 +46,11 @@ export const rpcUrl: string =
   import.meta.env.VITE_RPC_URL ?? (cluster === "devnet" ? "https://api.devnet.solana.com" : "http://127.0.0.1:8899");
 
 // Production builds never fall back to localhost; an unset URL is reported as a configuration error.
+// "same-origin" is for a host that serves the API and this site from one address.
+const configuredRelayer: string | undefined =
+  import.meta.env.VITE_RELAYER_URL === "same-origin" ? window.location.origin : import.meta.env.VITE_RELAYER_URL;
 export const relayerUrl: string = (
-  import.meta.env.VITE_RELAYER_URL ?? deployment?.relayerUrl ?? (import.meta.env.DEV ? "http://127.0.0.1:8787" : "")
+  configuredRelayer ?? deployment?.relayerUrl ?? (import.meta.env.DEV ? "http://127.0.0.1:8787" : "")
 ).replace(/\/$/, "");
 
 export const faucets =

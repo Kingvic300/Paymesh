@@ -1,5 +1,6 @@
 import type { Deps } from "./app";
 import { chatLimitReached } from "./errors";
+import type { HoldTerms } from "./store";
 
 const DAY = 24 * 60 * 60;
 /** The client label the dashboard's chat sends. Tools and API keys are bounded by their session's cap instead. */
@@ -17,43 +18,46 @@ export type ChatAllowance = {
 
 const drawing = (deps: Deps) => deps.config.models.filter((model) => deps.status?.skillsOf(model).draws).map((model) => model.id);
 
-/** Null where the chat has no limit. */
-export function chatAllowance(deps: Deps, owner: string): ChatAllowance | null {
+async function measure(deps: Deps, owner: string): Promise<{ allowance: ChatAllowance; writing: number } | null> {
   const { chatPerDay: limit, chatPicturesPerDay: pictures } = deps.config;
   if (limit === 0 && pictures === 0) return null;
-  const used = deps.store.chatSince(owner, deps.nowSecs() - DAY, drawing(deps));
+  const now = deps.nowSecs();
+  const used = await deps.store.chatSince(owner, now - DAY, now, drawing(deps));
   const left = limit === 0 ? Number.MAX_SAFE_INTEGER : Math.max(0, limit - used.messages);
   const picturesLeft = pictures === 0 ? left : Math.min(left, Math.max(0, pictures - used.pictures));
   return {
-    limit,
-    left,
-    resets_at: left === 0 && used.oldest !== null ? used.oldest + DAY : null,
-    pictures_limit: pictures,
-    pictures_left: picturesLeft,
-    pictures_reset_at: picturesLeft > 0 ? null : left === 0 ? (used.oldest ?? 0) + DAY : (used.oldestPicture ?? 0) + DAY,
+    writing: used.writing,
+    allowance: {
+      limit,
+      left,
+      resets_at: left === 0 && used.oldest !== null ? used.oldest + DAY : null,
+      pictures_limit: pictures,
+      pictures_left: picturesLeft,
+      pictures_reset_at: picturesLeft > 0 ? null : left === 0 ? (used.oldest ?? 0) + DAY : (used.oldestPicture ?? 0) + DAY,
+    },
   };
 }
 
-/** Counts replies still being written, so sending many at once does not get past the limit. */
-export class ChatLimit {
-  private readonly writing = new Map<string, number>();
+/** Null where the chat has no limit. */
+export async function chatAllowance(deps: Deps, owner: string): Promise<ChatAllowance | null> {
+  return (await measure(deps, owner))?.allowance ?? null;
+}
 
-  /** Throws when the wallet has none left. Otherwise holds a place until the returned function is called. */
-  take(deps: Deps, owner: string, draws: boolean): () => void {
-    const allowance = chatAllowance(deps, owner);
-    if (!allowance) return () => {};
-    const busy = this.writing.get(owner) ?? 0;
-    const now = deps.nowSecs();
-    if (allowance.left <= busy) throw chatLimitReached(allowance.limit, "messages", allowance.resets_at ?? now);
-    if (draws && allowance.pictures_left <= busy) throw chatLimitReached(allowance.pictures_limit, "pictures", allowance.pictures_reset_at ?? now);
-    this.writing.set(owner, busy + 1);
-    let held = true;
-    return () => {
-      if (!held) return;
-      held = false;
-      const left = (this.writing.get(owner) ?? 1) - 1;
-      if (left > 0) this.writing.set(owner, left);
-      else this.writing.delete(owner);
-    };
-  }
+/**
+ * Throws when the wallet has none left. Otherwise returns the terms its hold is placed under, which count
+ * replies still being written, so sending many at once does not get past the limit.
+ */
+export async function chatTerms(deps: Deps, owner: string, draws: boolean): Promise<HoldTerms["chat"]> {
+  const measured = await measure(deps, owner);
+  if (!measured) return undefined;
+  const { allowance, writing } = measured;
+  const now = deps.nowSecs();
+  if (allowance.left <= writing) throw chatLimitReached(allowance.limit, "messages", allowance.resets_at ?? now);
+  if (draws && allowance.pictures_left <= writing) throw chatLimitReached(allowance.pictures_limit, "pictures", allowance.pictures_reset_at ?? now);
+  return {
+    since: now - DAY,
+    messages: allowance.limit || null,
+    pictures: (draws && allowance.pictures_limit) || null,
+    drawing: drawing(deps),
+  };
 }

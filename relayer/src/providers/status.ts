@@ -3,6 +3,7 @@ import { connect, networkCode } from "./openai";
 import { UpstreamStatusError } from "./types";
 
 const CHECK_MS = 60_000;
+const RETRY_MS = 3_000;
 const TIMEOUT_MS = 30_000;
 /** One missed check can be a network blip, so a model is only hidden after this many in a row. */
 const MISSES = 3;
@@ -16,6 +17,7 @@ export type Skills = { sees: boolean; draws: boolean; /** Takes reasoning_effort
 /** Which models can be served right now. Checks read the provider's model list, which costs nothing. */
 export class ModelStatus {
   private timer: NodeJS.Timeout | null = null;
+  private checkedAt = -Infinity;
   private readonly misses = new Map<string, number>();
   private readonly listed = new Map<string, Set<string>>();
   private readonly skills = new Map<string, Skills>();
@@ -27,8 +29,8 @@ export class ModelStatus {
     private readonly providers: Record<string, UpstreamConfig>,
     private readonly fetchImpl: typeof fetch = fetch,
     private readonly now: () => number = Date.now,
-    /** Whether the program has this model. One that is configured but not registered yet stays hidden until it is. */
-    private readonly registered: ((id: number) => Promise<boolean>) | null = null,
+    /** Which of these models the program has. One that is configured but not registered yet stays hidden until it is. */
+    private readonly registered: ((ids: number[]) => Promise<Set<number>>) | null = null,
   ) {
     this.unregistered = new Set(registered ? models.map((model) => model.id) : []);
   }
@@ -69,21 +71,31 @@ export class ModelStatus {
     if (error instanceof UpstreamStatusError && REFUSALS.has(error.status)) this.refusedUntil.set(alias, this.now() + REFUSED_MS);
   }
 
+  /**
+   * For a relayer with no timer: checks again when the last one is old. Nothing can be served before the first
+   * check, so that one is waited for; later ones go to `background`.
+   */
+  async refresh(background: (work: Promise<unknown>) => void): Promise<void> {
+    const age = this.now() - this.checkedAt;
+    if (this.available().length === 0 && age > RETRY_MS) await this.check();
+    else if (age > CHECK_MS) background(this.check());
+  }
+
   async check(): Promise<void> {
+    this.checkedAt = this.now();
     await Promise.all([
       this.checkChain(),
       ...Object.entries(this.providers).map(([id, provider]) => this.checkProvider(id, provider)),
     ]);
   }
 
-  // One at a time: Solana's public server refuses bursts. Models are never removed from the program.
+  // Models are never removed from the program.
   private async checkChain(): Promise<void> {
-    for (const id of [...this.unregistered]) {
-      try {
-        if (await this.registered!(id)) this.unregistered.delete(id);
-      } catch {
-        // Read again at the next check.
-      }
+    if (this.unregistered.size === 0) return;
+    try {
+      for (const id of await this.registered!([...this.unregistered])) this.unregistered.delete(id);
+    } catch {
+      // Read again at the next check.
     }
   }
 

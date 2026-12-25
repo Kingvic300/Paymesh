@@ -3,15 +3,16 @@ import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 
-import type { Deps } from "../app";
+import { type Deps, later } from "../app";
 import { verifyApiKey } from "../auth";
-import { CHAT_CLIENT, ChatLimit } from "../chat-limit";
+import { CHAT_CLIENT, chatTerms } from "../chat-limit";
 import {
   invalidRequest,
+  rateLimited,
   sessionCapExhausted,
   upstreamError,
 } from "../errors";
-import { type ActiveSession, jsonInt, type ModelChoice, NO_EXPIRY, worstCaseRates } from "../ledger";
+import { type ActiveSession, jsonInt, lineCharge, type ModelChoice, NO_EXPIRY, worstCaseRates } from "../ledger";
 import { charge, type Rates } from "../pricing";
 import {
   type ChatMessage,
@@ -25,6 +26,10 @@ import {
 } from "../providers/types";
 import { RateLimiter } from "../rate-limit";
 
+/** Longer than any reply may take. After it, a hold left by a process that died stops counting. */
+const HOLD_SECS = 900;
+/** Tries at placing a hold while other requests on the session keep changing what is left. */
+const HOLD_TRIES = 8;
 const DEFAULT_MAX_TOKENS = 4_096;
 const RATE_DENOMINATOR = 1_000_000n;
 // Prompt estimates are padded because the provider's own count is what gets billed.
@@ -204,14 +209,13 @@ export function clientLabel(source: string | undefined, userAgent: string | unde
 
 export function chatRoutes(deps: Deps) {
   const routes = new Hono();
-  const limiter = new RateLimiter(deps.config.rateLimitPerMinute);
-  const chatLimit = new ChatLimit();
+  const limiter = new RateLimiter(deps.store, deps.config.rateLimitPerMinute);
 
   routes.post("/chat/completions", async (c) => {
-    const key = verifyApiKey(deps.store, c.req.header("Authorization"));
-    limiter.check([`key:${key.id}`, `session:${key.sessionPubkey}`], deps.nowSecs());
+    const key = await verifyApiKey(deps.store, c.req.header("Authorization"));
+    await limiter.check([`key:${key.id}`, `session:${key.sessionPubkey}`], deps.nowSecs());
     const body = parseBody(await c.req.json().catch(() => null));
-    const active = await deps.ledger.resolve(key);
+    let active = await deps.ledger.resolve(key);
     const choice = deps.ledger.choose(active, body.model);
     const skills = deps.status?.skillsOf(choice.alias);
     // Refused before anything is held: a text-only provider would fail the request, or quietly ignore the picture.
@@ -238,46 +242,64 @@ export function chatRoutes(deps: Deps) {
     }
     const paddedPrompt = (BigInt(estimatedPrompt) * PROMPT_ESTIMATE_NUM + PROMPT_ESTIMATE_DEN - 1n) / PROMPT_ESTIMATE_DEN;
 
-    // No awaits from here until the hold is placed, so concurrent requests see each other's holds.
     const sessionKey = active.session.address;
-    const remaining = deps.ledger.remaining(active);
-    const affordable = affordableCompletion(remaining, paddedPrompt, rates);
-    if (affordable < 1n) throw sessionCapExhausted(remaining, active.session.reservedAmount);
-    const written = client === CHAT_CLIENT ? chatLimit.take(deps, key.ownerPubkey, Boolean(skills?.draws)) : () => {};
-    request.maxTokens = Number(affordable < BigInt(request.maxTokens) ? affordable : BigInt(request.maxTokens));
-    const hold = maxCost(paddedPrompt, BigInt(request.maxTokens), rates);
-    deps.ledger.hold(sessionKey, hold);
-
-    const before = deps.ledger.pendingCharge(active.usage, active.models);
-    let released = false;
-    const settle = (usage: Usage | null) => {
-      if (released) return 0n;
-      released = true;
-      deps.ledger.release(sessionKey, hold);
-      written();
-      if (!usage) return 0n;
-      deps.store.addUsage(
-        sessionKey,
-        choice.alias.id,
-        usage.promptTokens,
-        usage.completionTokens,
-        estimatedPrompt,
-        deps.nowSecs(),
+    const wanted = request.maxTokens;
+    const holdId = randomBytes(16).toString("hex");
+    const isChat = client === CHAT_CLIENT;
+    let remaining = 0n;
+    let hold = 0n;
+    // The database places the hold only if nothing it was worked out from has changed, so requests that arrive
+    // together, even at different processes, cannot spend the same money twice.
+    for (let tries = 1; ; tries++) {
+      remaining = deps.ledger.remaining(active);
+      const affordable = affordableCompletion(remaining, paddedPrompt, rates);
+      if (affordable < 1n) throw sessionCapExhausted(remaining, active.session.reservedAmount);
+      const chat = isChat ? await chatTerms(deps, key.ownerPubkey, Boolean(skills?.draws)) : undefined;
+      request.maxTokens = Number(affordable < BigInt(wanted) ? affordable : BigInt(wanted));
+      hold = maxCost(paddedPrompt, BigInt(request.maxTokens), rates);
+      const now = deps.nowSecs();
+      const placed = await deps.store.placeHold(
+        { id: holdId, sessionPubkey: sessionKey, ownerPubkey: key.ownerPubkey, amount: hold, chat: isChat, expiresAt: now + HOLD_SECS },
+        { now, requests: active.usage?.requests ?? 0, room: remaining + active.held, chat },
       );
-      const after = deps.ledger.pendingCharge(deps.store.getUsage(sessionKey), active.models);
-      deps.status?.worked(choice.alias);
-      log(active, choice, usage, estimatedPrompt, after - before);
-      deps.store.logRequest({
+      if (placed) break;
+      if (tries === HOLD_TRIES) throw rateLimited(1);
+      active = await deps.ledger.refresh(active);
+    }
+
+    let released = false;
+    const settle = async (usage: Usage | null): Promise<{ charged: bigint; remaining: bigint } | null> => {
+      if (released) return null;
+      released = true;
+      if (!usage) {
+        await deps.store.releaseHold(holdId);
+        return null;
+      }
+      // Settlement floors each model's running total, so this reply costs what it adds to that total.
+      const line = (await deps.store.getUsage(sessionKey))?.models.find(({ modelId }) => modelId === choice.alias.id);
+      const before = line ?? { modelId: choice.alias.id, promptTokens: 0n, completionTokens: 0n };
+      const charged =
+        lineCharge({ ...before, promptTokens: before.promptTokens + BigInt(usage.promptTokens), completionTokens: before.completionTokens + BigInt(usage.completionTokens) }, active.models) -
+        lineCharge(before, active.models);
+      await deps.store.finishRequest(holdId, {
         sessionPubkey: sessionKey,
         keyId: key.id,
         modelId: choice.alias.id,
         promptTokens: usage.promptTokens,
         completionTokens: usage.completionTokens,
-        charge: after - before,
+        estimatedPromptTokens: estimatedPrompt,
+        charge: charged,
         client,
         createdAt: deps.nowSecs(),
       });
-      return after - before;
+      deps.status?.worked(choice.alias);
+      log(active, choice, usage, estimatedPrompt, charged);
+
+      const account = await deps.store.account(sessionKey, deps.nowSecs());
+      const pending = deps.ledger.pendingCharge(account.usage, active.models);
+      const due = pending * 10_000n >= active.session.reservedAmount * BigInt(deps.config.settleThresholdBps);
+      if (deps.settleSoon && (due || account.usage?.closeRequested || account.usage?.settling)) later(deps, deps.settleSoon(sessionKey));
+      return { charged, remaining: deps.ledger.remaining({ ...active, ...account }) };
     };
 
     c.header("X-Paymesh-Session", sessionKey);
@@ -298,17 +320,17 @@ export function chatRoutes(deps: Deps) {
           else usage = chunk.usage;
         }
       } catch (error) {
-        settle(null);
+        await settle(null);
         upstreamFailed(deps, active, choice, error);
         throw upstreamError(error instanceof UpstreamStatusError ? error.status : undefined);
       }
       if (!usage) {
-        settle(null);
+        await settle(null);
         throw upstreamError();
       }
-      const charged = settle(usage);
-      c.header("X-Paymesh-Charge", String(charged));
-      c.header("X-Paymesh-Remaining", String(deps.ledger.remaining({ ...active, usage: deps.store.getUsage(sessionKey) })));
+      const settled = await settle(usage);
+      c.header("X-Paymesh-Charge", String(settled!.charged));
+      c.header("X-Paymesh-Remaining", String(settled!.remaining));
       return c.json({
         id,
         object: "chat.completion",
@@ -353,10 +375,11 @@ export function chatRoutes(deps: Deps) {
       stream.onAbort(() => {
         controller.abort();
         // Bill what was already delivered so aborting early is not free inference.
-        settle({
+        const delivered = {
           promptTokens: estimatedPrompt,
           completionTokens: Math.ceil((streamedChars + toolCalls.chars) / CHARS_PER_TOKEN) + pictures * TOKENS_PER_DRAWN_IMAGE,
-        });
+        };
+        later(deps, settle(delivered));
       });
 
       try {
@@ -382,7 +405,7 @@ export function chatRoutes(deps: Deps) {
         }
       } catch (error) {
         if (stream.aborted) return;
-        settle(null);
+        await settle(null);
         upstreamFailed(deps, active, choice, error);
         const failure = upstreamError(error instanceof UpstreamStatusError ? error.status : undefined);
         await stream.writeSSE({ data: JSON.stringify({ error: { message: failure.message, type: failure.type, code: failure.code } }) });
@@ -390,12 +413,12 @@ export function chatRoutes(deps: Deps) {
         return;
       }
       if (!usage) {
-        settle(null);
+        await settle(null);
         await stream.writeSSE({ data: "[DONE]" });
         return;
       }
 
-      const charged = settle(usage);
+      const charged = (await settle(usage))?.charged ?? 0n;
       const finish = finishReason(usage, request.maxTokens, toolCalls.size);
       await stream.writeSSE({ data: JSON.stringify(frame({}, finish)) });
       if (body.includeUsage) {

@@ -16,6 +16,8 @@ export type ActiveSession = {
   /** On-chain state of every model the session allows that is still registered. */
   models: Map<number, ModelState>;
   usage: UsageRecord | null;
+  /** Money set aside for replies still being written. */
+  held: bigint;
 };
 
 export type ModelChoice = { alias: ModelAlias; model: ModelState };
@@ -35,13 +37,11 @@ export function worstCaseRates(model: ModelState): Rates {
 }
 
 export class Ledger {
-  private readonly holds = new Map<string, bigint>();
-  private readonly settling = new Set<string>();
-
   constructor(
     private readonly store: Store,
     private readonly chain: Chain,
     private readonly models: ModelAlias[],
+    private readonly nowSecs: () => number = () => Math.floor(Date.now() / 1000),
   ) {}
 
   aliasFor(modelId: number): ModelAlias | undefined {
@@ -50,20 +50,19 @@ export class Ledger {
 
   /** Resolves the live session bound to a key, or throws the error the client should see. */
   async resolve(key: ApiKeyRecord): Promise<ActiveSession> {
-    const usage = this.store.getUsage(key.sessionPubkey);
-    if (this.settling.has(key.sessionPubkey) || (usage && usage.settledAt !== null)) throw sessionSettled();
+    const { usage, held } = await this.store.account(key.sessionPubkey, this.nowSecs());
+    if (usage && (usage.settling || usage.settledAt !== null)) throw sessionSettled();
 
     const session = await this.chain.getSession(key.sessionPubkey as SessionState["address"]);
     if (!session) throw noActiveSession();
     if (session.payerKind !== "vault") throw allowanceUnavailable();
     if (session.expiresAt <= (await this.chain.now())) throw sessionExpired(session.expiresAt);
 
-    return { session, models: await this.fetchModels(session.allowedModels), usage };
+    return { session, models: await this.fetchModels(session.allowedModels), usage, held };
   }
 
-  async fetchModels(ids: readonly number[]): Promise<Map<number, ModelState>> {
-    const states = await Promise.all(ids.map((id) => this.chain.getModel(id)));
-    return new Map(states.flatMap((model) => (model ? [[model.modelId, model] as const] : [])));
+  fetchModels(ids: readonly number[]): Promise<Map<number, ModelState>> {
+    return this.chain.getModels(ids);
   }
 
   /** The model a request asks for, if this session may use it. */
@@ -88,32 +87,16 @@ export class Ledger {
     return usage.models.reduce((total, line) => total + lineCharge(line, models), 0n);
   }
 
-  held(session: string): bigint {
-    return this.holds.get(session) ?? 0n;
-  }
-
   remaining(active: ActiveSession): bigint {
-    const left = active.session.reservedAmount - this.pendingCharge(active.usage, active.models) - this.held(active.session.address);
+    const left = active.session.reservedAmount - this.pendingCharge(active.usage, active.models) - active.held;
     return left > 0n ? left : 0n;
   }
 
-  /** Stops new requests on a session so settlement sees its final usage. */
-  beginSettle(session: string): void {
-    this.settling.add(session);
-  }
-
-  endSettle(session: string): void {
-    this.settling.delete(session);
-  }
-
-  hold(session: string, amount: bigint): void {
-    this.holds.set(session, this.held(session) + amount);
-  }
-
-  release(session: string, amount: bigint): void {
-    const left = this.held(session) - amount;
-    if (left > 0n) this.holds.set(session, left);
-    else this.holds.delete(session);
+  /** The same session with its usage and holds read again. */
+  async refresh(active: ActiveSession): Promise<ActiveSession> {
+    const account = await this.store.account(active.session.address, this.nowSecs());
+    if (account.usage?.settling || (account.usage && account.usage.settledAt !== null)) throw sessionSettled();
+    return { ...active, ...account };
   }
 }
 
@@ -128,7 +111,7 @@ export function jsonInt(value: bigint): number | string {
   return value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : value.toString();
 }
 
-function lineCharge(line: ModelUsageRecord, models: Map<number, ModelState>): bigint {
+export function lineCharge(line: ModelUsageRecord, models: Map<number, ModelState>): bigint {
   const model = models.get(line.modelId);
   // A used model that has since been removed still has to be paid for; treat it as unpriceable.
   if (!model) throw modelNotFound(`model ${line.modelId}`);

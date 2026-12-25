@@ -8,10 +8,13 @@ test-ledger/
 # Node
 node_modules/
 dist/
+.vercel/
 .yarn/
 
 # Secrets
 .env*
+!.env.example
+!.env.vercel.example
 keys/*.json
 *-keypair.json
 

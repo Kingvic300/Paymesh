@@ -22,8 +22,8 @@ test("CORS origins tolerate a trailing slash", () => {
 
 test("oversized request bodies are rejected before parsing", async () => {
   const chain = fakeChain();
-  const deps = testDeps({ chain });
-  const key = issueKey(deps, openSession(chain, randomAddress()));
+  const deps = await testDeps({ chain });
+  const key = await issueKey(deps, openSession(chain, randomAddress()));
   const response = await createApp(deps).request("/v1/chat/completions", {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "Content-Length": String(9 * 1024 * 1024) },

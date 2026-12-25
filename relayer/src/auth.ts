@@ -67,7 +67,7 @@ export async function verifyWalletRequest(
   return wallet;
 }
 
-export function verifyApiKey(store: Store, authorization: string | undefined): ApiKeyRecord {
+export async function verifyApiKey(store: Store, authorization: string | undefined): Promise<ApiKeyRecord> {
   const key = authorization?.startsWith("Bearer ") ? authorization.slice("Bearer ".length).trim() : "";
   if (!key.startsWith(KEY_PREFIX)) {
     throw unauthorized(
@@ -75,7 +75,7 @@ export function verifyApiKey(store: Store, authorization: string | undefined): A
       "missing or malformed API key. Create one with `br key create --name <name>` and send it as `Authorization: Bearer brk_live_...`",
     );
   }
-  const record = store.findKeyByHash(hashKey(key));
+  const record = await store.findKeyByHash(hashKey(key));
   if (!record) {
     throw unauthorized("invalid_api_key", "unknown API key. Create one with `br key create --name <name>`");
   }

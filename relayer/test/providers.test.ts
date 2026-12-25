@@ -105,10 +105,10 @@ test("requests reach the provider and upstream model configured for their alias"
   const deepseek = new Recording("deepseek");
   const openrouter = new Recording("openrouter");
   const chain = fakeChain();
-  const deps = testDeps({ chain, config: { ...config, rateLimitPerMinute: 100 }, providers: new Map<string, Provider>([["deepseek", deepseek], ["openrouter", openrouter]]) });
+  const deps = await testDeps({ chain, config: { ...config, rateLimitPerMinute: 100 }, providers: new Map<string, Provider>([["deepseek", deepseek], ["openrouter", openrouter]]) });
   const app = createApp(deps);
   const session = openSession(chain, randomAddress(), { allowedModels: [1, 2] });
-  const key = issueKey(deps, session);
+  const key = await issueKey(deps, session);
   const chat = async (model: string) =>
     ((await (
       await app.request("/v1/chat/completions", {
@@ -140,7 +140,7 @@ test("unavailable models are hidden from /v1/models and refused", async () => {
     );
     const config = loadConfig({ CLUSTER: "devnet", PROVIDERS_FILE: path, ...KEYS });
     const chain = fakeChain();
-    const deps = testDeps({ chain, config, providers: new Map<string, Provider>([["deepseek", new Recording("deepseek")]]) });
+    const deps = await testDeps({ chain, config, providers: new Map<string, Provider>([["deepseek", new Recording("deepseek")]]) });
     const app = createApp(deps);
     const models = (await (await app.request("/v1/models")).json()) as any;
     assert.deepEqual(models.data.map((m: any) => m.id), ["deepseek-v3"]);
@@ -148,7 +148,7 @@ test("unavailable models are hidden from /v1/models and refused", async () => {
     const session = openSession(chain, randomAddress(), { allowedModels: [1, 2] });
     const response = await app.request("/v1/chat/completions", {
       method: "POST",
-      headers: { Authorization: `Bearer ${issueKey(deps, session)}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${await issueKey(deps, session)}`, "Content-Type": "application/json" },
       body: JSON.stringify({ model: "llama-3.3-70b", messages: [{ role: "user", content: "hi" }] }),
     });
     assert.equal(response.status, 404);

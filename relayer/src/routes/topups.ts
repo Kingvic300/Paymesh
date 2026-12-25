@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 
-import type { Deps } from "../app";
+import { type Deps, later } from "../app";
 import { ApiError, invalidRequest } from "../errors";
 import { toBaseUnits, verifyKlyroWebhook } from "../klyro/client";
 import { topUpsOff } from "../klyro/topups";
@@ -31,12 +31,12 @@ export function topUpRoutes(deps: Deps) {
     return c.json(view(await deps.topUps.create(c.get("wallet"), toBaseUnits(body.amount))), 201);
   });
 
-  routes.get("/", (c) => c.json({ object: "list", data: deps.store.topUpsFor(c.get("wallet")).map(view) }));
+  routes.get("/", async (c) => c.json({ object: "list", data: (await deps.store.topUpsFor(c.get("wallet"))).map(view) }));
 
   // Asks Klyro and the chain now instead of waiting for the next worker tick.
   routes.post("/:id/check", async (c) => {
     if (!deps.topUps) throw topUpsOff();
-    const topUp = deps.store.getTopUp(c.req.param("id"));
+    const topUp = await deps.store.getTopUp(c.req.param("id"));
     if (!topUp || topUp.ownerPubkey !== c.get("wallet")) {
       throw new ApiError(404, "not_found_error", "topup_not_found", "no top-up of yours with that id");
     }
@@ -55,7 +55,7 @@ export function klyroWebhook(deps: Deps) {
     if (!verifyKlyroWebhook(await c.req.text(), c.req.header("X-Klyro-Signature"), secret, deps.nowSecs())) {
       throw new ApiError(401, "authentication_error", "bad_signature", "webhook signature is not valid");
     }
-    void deps.topUps.tick();
+    later(deps, deps.topUps.tick());
     return c.json({ received: true });
   });
   return routes;

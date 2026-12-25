@@ -61,7 +61,10 @@ Errors use the OpenAI envelope `{ "error": { "message", "type", "code" } }`. Res
 - A key is bound to one session, so a leaked key can spend at most that session's cap.
 - Each request's `max_tokens` is clamped to what the session can still afford, priced at the higher
   of the current and any pending rate, and that maximum is held while the request is in flight.
-- Usage is written to SQLite before the response ends. An aborted stream bills what was delivered.
+- Several relayer processes can share one hosted database (`TURSO_DATABASE_URL`). Holds, chat limits, the
+  request rate and settlement claims are single statements there, so two of them cannot promise the same money
+  or settle the same session. A hold left by a process that died lapses after 15 minutes.
+- Usage is written to the database before the response ends. An aborted stream bills what was delivered.
 - The worker submits raw token counts only. A session settles once: when closed, at
   `SETTLE_THRESHOLD_BPS` of its cap, or within `SETTLE_BEFORE_EXPIRY_SECS` of expiry.
 

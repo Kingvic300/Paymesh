@@ -15,6 +15,7 @@ import {
   upstreamError,
 } from "../src/errors";
 import { RateLimiter } from "../src/rate-limit";
+import { testStore } from "./helpers";
 
 async function render(error: ApiError) {
   const app = new Hono();
@@ -44,18 +45,18 @@ for (const [name, error, status, code, message] of cases) {
   });
 }
 
-test("rate limiter blocks past the limit and resets after a minute", () => {
-  const limiter = new RateLimiter(2);
-  limiter.check(["key:a", "session:s"], 100);
-  limiter.check(["key:a", "session:s"], 101);
-  assert.throws(() => limiter.check(["key:a", "session:s"], 102), (e: ApiError) => e.status === 429);
-  limiter.check(["key:b"], 102);
-  limiter.check(["key:a", "session:s"], 160);
+test("rate limiter blocks past the limit and resets after a minute", async () => {
+  const limiter = new RateLimiter(await testStore(), 2);
+  await limiter.check(["key:a", "session:s"], 100);
+  await limiter.check(["key:a", "session:s"], 101);
+  await assert.rejects(limiter.check(["key:a", "session:s"], 102), (e: ApiError) => e.status === 429);
+  await limiter.check(["key:b"], 102);
+  await limiter.check(["key:a", "session:s"], 160);
 });
 
-test("a key over its limit does not consume the session budget", () => {
-  const limiter = new RateLimiter(1);
-  limiter.check(["key:a"], 100);
-  assert.throws(() => limiter.check(["key:a", "session:s"], 101));
-  limiter.check(["key:b", "session:s"], 101);
+test("a key over its limit does not consume the session budget", async () => {
+  const limiter = new RateLimiter(await testStore(), 1);
+  await limiter.check(["key:a"], 100);
+  await assert.rejects(limiter.check(["key:a", "session:s"], 101));
+  await limiter.check(["key:b", "session:s"], 101);
 });

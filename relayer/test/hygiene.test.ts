@@ -22,7 +22,7 @@ function captureConsole(run: () => Promise<void>) {
 }
 
 test("unknown routes return a JSON 404 without echoing the path", async () => {
-  const app = createApp(testDeps());
+  const app = createApp(await testDeps());
   const response = await app.request(`/v1/${SECRET}`);
   assert.equal(response.status, 404);
   const body = await response.text();
@@ -35,7 +35,7 @@ test("unexpected exceptions never reach the response or the logs", async () => {
   chain.getModel = async () => {
     throw new Error(`upstream said: api-key=${SECRET}`);
   };
-  const app = createApp(testDeps({ chain }));
+  const app = createApp(await testDeps({ chain }));
   let body = "";
   const logs = await captureConsole(async () => {
     const response = await app.request("/v1/models");
@@ -58,9 +58,9 @@ test("redactor removes RPC URLs, their query strings, and API keys", () => {
 
 test("settlement errors are redacted before they are logged or stored", async () => {
   const chain = fakeChain();
-  const deps = testDeps({ chain, config: testConfig({ settleThresholdBps: 1 }) });
+  const deps = await testDeps({ chain, config: testConfig({ settleThresholdBps: 1 }) });
   const session = openSession(chain, randomAddress());
-  deps.store.addUsage(session.address, 1, 1_000_000, 0, 0, NOW_SECS);
+  await deps.store.addUsage(session.address, 1, 1_000_000, 0, 0, NOW_SECS);
   chain.failSettle = new Error(`request to https://rpc.example.com/?api-key=${SECRET} failed`);
   const worker = new SettlementWorker({ ...deps, redact: createRedactor([`https://rpc.example.com/?api-key=${SECRET}`]) });
 
@@ -68,7 +68,7 @@ test("settlement errors are redacted before they are logged or stored", async ()
     await worker.tick();
   });
   assert.ok(!logs.includes(SECRET), "secret leaked into logs");
-  assert.ok(!deps.store.getUsage(session.address)!.lastError!.includes(SECRET), "secret stored in the database");
+  assert.ok(!(await deps.store.getUsage(session.address))!.lastError!.includes(SECRET), "secret stored in the database");
 });
 
 for (const [name, env, message] of [
@@ -110,7 +110,7 @@ test("startup failures exit non-zero without revealing secrets", () => {
     cwd: fileURLToPath(new URL("..", import.meta.url)),
   });
   assert.notEqual(missingKey.status, 0);
-  assert.match(missingKey.stderr, /startup failed/);
+  assert.match(missingKey.stderr, /RELAYER_KEYPAIR must be/);
   assert.ok(!(missingKey.stdout + missingKey.stderr).includes(SECRET));
 });
 
@@ -125,9 +125,9 @@ test("upstream failures are logged by status code, never by body", async () => {
       throw new UpstreamStatusError(402);
     },
   };
-  const deps = testDeps({ chain, provider: failing });
+  const deps = await testDeps({ chain, provider: failing });
   const session = openSession(chain, randomAddress());
-  const key = issueKey(deps, session);
+  const key = await issueKey(deps, session);
   const logs = await captureConsole(async () => {
     const response = await createApp(deps).request("/v1/chat/completions", {
       method: "POST",

@@ -57,7 +57,7 @@ test("a refused request hides that model for a while; other failures do not", ()
 test("health and the model list show only available models", async () => {
   const status = new ModelStatus(models, providers, listing("deepseek-chat"));
   await status.check();
-  const app = createApp(testDeps({ status }));
+  const app = createApp(await testDeps({ status }));
   assert.deepEqual(((await (await app.request("/health")).json()) as any).models, ["deepseek-v3"]);
   assert.deepEqual(((await (await app.request("/v1/models")).json()) as any).data.map((m: { id: string }) => m.id), ["deepseek-v3"]);
 });
@@ -65,9 +65,9 @@ test("health and the model list show only available models", async () => {
 test("a model the program does not have yet stays hidden until it is registered", async () => {
   const onChain = new Set([1]);
   let failing = false;
-  const status = new ModelStatus(models, providers, listing("deepseek-chat", "llama-3.3-70b"), undefined, async (id) => {
+  const status = new ModelStatus(models, providers, listing("deepseek-chat", "llama-3.3-70b"), undefined, async (ids) => {
     if (failing) throw new Error("busy");
-    return onChain.has(id);
+    return new Set(ids.filter((id) => onChain.has(id)));
   });
   await status.check();
   assert.deepEqual(names(status), ["deepseek-v3"]);

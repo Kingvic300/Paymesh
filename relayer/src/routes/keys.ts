@@ -52,7 +52,7 @@ export function keyRoutes(deps: Deps) {
 
     const { id, key } = generateKey();
     const createdAt = deps.nowSecs();
-    deps.store.insertKey({
+    await deps.store.insertKey({
       id,
       name,
       hash: hashKey(key),
@@ -68,8 +68,8 @@ export function keyRoutes(deps: Deps) {
     );
   });
 
-  routes.get("/", (c) => {
-    const keys = deps.store.listKeys(c.get("wallet")).map((key) => ({
+  routes.get("/", async (c) => {
+    const keys = (await deps.store.listKeys(c.get("wallet"))).map((key) => ({
       id: key.id,
       name: key.name,
       session: key.sessionPubkey,
@@ -85,14 +85,14 @@ export function keyRoutes(deps: Deps) {
     const body = await c.req.json().catch(() => null);
     if (!body || !("max_tokens" in body)) throw invalidRequest("send { \"max_tokens\": <n or null> }");
     const maxTokens = parseMaxTokens(body.max_tokens);
-    if (!deps.store.setDefaultMaxTokens(c.req.param("id"), c.get("wallet"), maxTokens)) {
+    if (!(await deps.store.setDefaultMaxTokens(c.req.param("id"), c.get("wallet"), maxTokens))) {
       throw new ApiError(404, "not_found_error", "key_not_found", "no active key with that id for this wallet");
     }
     return c.json({ id: c.req.param("id"), max_tokens: maxTokens });
   });
 
-  routes.delete("/:id", (c) => {
-    if (!deps.store.revokeKey(c.req.param("id"), c.get("wallet"), deps.nowSecs())) {
+  routes.delete("/:id", async (c) => {
+    if (!(await deps.store.revokeKey(c.req.param("id"), c.get("wallet"), deps.nowSecs()))) {
       throw new ApiError(404, "not_found_error", "key_not_found", "no active key with that id for this wallet");
     }
     return c.json({ id: c.req.param("id"), revoked: true });
