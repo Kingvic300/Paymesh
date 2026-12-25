@@ -2,6 +2,6 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "installCommand": "pnpm install --frozen-lockfile",
-  "buildCommand": "node scripts/build-vercel.mjs",
+  "buildCommand": "if [ -f scripts/build-vercel.mjs ]; then node scripts/build-vercel.mjs; else node ../scripts/build-vercel.mjs; fi",
   "crons": [{ "path": "/api/cron", "schedule": "0 3 * * *" }]
 }

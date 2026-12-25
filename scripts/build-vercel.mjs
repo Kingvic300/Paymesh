@@ -6,7 +6,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const output = `${root}.vercel/output`;
+// Vercel looks for the result in the project's Root Directory, which is where it runs this: the repository or web/.
+const output = `${process.cwd()}/.vercel/output`;
 const api = `${output}/functions/api.func`;
 const json = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2));
 

@@ -183,7 +183,8 @@ CI runs both on every pull request.
 One Vercel project serves the site and the relayer from the same address. `vercel.json` runs
 `scripts/build-vercel.mjs`, which builds the site and bundles the relayer into one function.
 
-1. Import the repository into Vercel. Leave the root directory and the build settings as they are.
+1. Import the repository into Vercel. The root directory can be the repository or `web`; leave the
+   other build settings as they are.
 2. Create a [Turso](https://turso.tech) database, on its own or through Vercel's integration. Functions
    have no disk, so keys, usage and holds live there. Put it in the same region as the function.
 3. Set the variables listed in `.env.vercel.example`, then deploy. `/health` lists the models when it works.
