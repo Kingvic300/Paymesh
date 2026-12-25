@@ -6,28 +6,14 @@ export type Theme = "light" | "dark";
 // index.html reads the same key before the first paint. Change both together.
 const STORAGE_KEY = "paymesh.theme";
 const listeners = new Set<() => void>();
-const device = window.matchMedia("(prefers-color-scheme: dark)");
 
 export const currentTheme = (): Theme => (document.documentElement.dataset.theme === "dark" ? "dark" : "light");
-
-function stored(): string | null {
-  try {
-    return localStorage.getItem(STORAGE_KEY);
-  } catch {
-    return null;
-  }
-}
 
 function apply(theme: Theme): void {
   document.documentElement.dataset.theme = theme;
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#080d1f" : "#0a35c2");
   listeners.forEach((listener) => listener());
 }
-
-// Until someone picks a theme, the site follows the device.
-device.addEventListener("change", () => {
-  if (!stored()) apply(device.matches ? "dark" : "light");
-});
 
 export function subscribeTheme(listener: () => void): () => void {
   listeners.add(listener);

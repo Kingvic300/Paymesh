@@ -13,12 +13,28 @@
         try {
           theme = localStorage.getItem("paymesh.theme");
         } catch {}
-        const dark = theme ? theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+        // Light until someone picks dark.
+        const dark = theme === "dark";
         document.documentElement.dataset.theme = dark ? "dark" : "light";
         if (dark) document.querySelector('meta[name="theme-color"]').content = "#080d1f";
       })();
     </script>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='12.5' fill='%232f54eb'/%3E%3Cpath d='M12 31V10h9.5a7.5 7.5 0 0 1 0 15' fill='none' stroke='%23fff' stroke-width='4.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M23 18.5v13l-9.5-6.5Z' fill='%238fd0ff'/%3E%3C/svg%3E" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="canonical" href="%VITE_SITE_URL%/" />
+    <!-- What a link to the site shows in a chat or a post. Pictures there need a full address. -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Paymesh" />
+    <meta property="og:url" content="%VITE_SITE_URL%/" />
+    <meta property="og:title" content="Paymesh: AI credits you can take back" />
+    <meta property="og:description" content="Give each AI tool a key with a hard cap, paid from a vault only you can withdraw from. Keep what it does not spend." />
+    <meta property="og:image" content="%VITE_SITE_URL%/og.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="AI credits you can take back. The Paymesh mascot, a coin purse, holding a key." />
+    <meta name="twitter:card" content="summary_large_image" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

@@ -1,8 +1,8 @@
 // Builds the site and the relayer into .vercel/output, the folder Vercel deploys as it is.
 // https://vercel.com/docs/build-output-api
-import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -14,10 +14,14 @@ rmSync(output, { recursive: true, force: true });
 mkdirSync(api, { recursive: true });
 
 // The API is served from the same address as the site, so the browser needs no other URL.
-const env = { ...process.env, VITE_CLUSTER: "devnet", VITE_RELAYER_URL: process.env.VITE_RELAYER_URL || "same-origin" };
-const web = spawnSync("pnpm", ["--filter", "@paymesh/web", "build"], { cwd: root, env, stdio: "inherit" });
-if (web.status !== 0) process.exit(web.status ?? 1);
-cpSync(`${root}web/dist`, `${output}/static`, { recursive: true });
+process.env.VITE_CLUSTER = "devnet";
+process.env.VITE_RELAYER_URL ||= "same-origin";
+// Vite is called directly: `pnpm run` may first decide that the packages need installing again, and fail there.
+const web = `${root}web`;
+const { build: buildSite } = await import(pathToFileURL(createRequire(`${web}/package.json`).resolve("vite")).href);
+process.chdir(web);
+await buildSite({ root: web });
+cpSync(`${web}/dist`, `${output}/static`, { recursive: true });
 
 await build({
   entryPoints: [`${root}relayer/src/vercel.ts`],

@@ -163,7 +163,7 @@ instruction to toggle the pause flag.
 | `client` | Codama-generated `@solana/kit` client plus model-account and auth helpers |
 | `relayer` | OpenAI-compatible gateway and settlement worker ([API](relayer/README.md)) |
 | `cli` | `br`, the command-line wallet ([commands](cli/README.md)) |
-| `web` | landing page, and the app at `#/overview`: vault, sessions, API keys with client setup, activity calendar, playground. Light and dark themes follow the device until someone uses the switch. Klyro top-ups stay off until configured (see `relayer/README.md`) |
+| `web` | landing page, and the app at `#/overview`: vault, sessions, API keys with client setup, activity calendar, playground. It opens in the light theme, and the switch to dark is remembered. Klyro top-ups stay off until configured (see `relayer/README.md`) |
 | `scripts` | devnet deploy and seed |
 | `deployments` | per-cluster program id, mints, models, and relayer |
 
