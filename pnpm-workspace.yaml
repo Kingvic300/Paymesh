@@ -6,3 +6,7 @@ packages:
 
 allowBuilds:
   esbuild: true
+
+# Server-side drawing for pdfjs-dist; the web app only reads text, in the browser.
+ignoredOptionalDependencies:
+  - "@napi-rs/canvas"

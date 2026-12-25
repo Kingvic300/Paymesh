@@ -13,7 +13,7 @@ PROGRAM_KEYPAIR="${PROGRAM_KEYPAIR:-target/deploy/paymesh-keypair.json}"
 SO="target/deploy/paymesh.so"
 IDL="target/idl/paymesh.json"
 ANCHOR_VERSION="1.2.0"
-SBPF_ARCH="${SBPF_ARCH:-v2}"
+SBPF_ARCH="${SBPF_ARCH:-v3}"
 MIN_EXTEND_BYTES=10240
 
 fail() { echo "error: $*" >&2; exit 1; }
@@ -42,7 +42,7 @@ echo "program:   $declared_id"
 echo "authority: $authority"
 echo "cluster:   $URL"
 
-# Devnet supports SBPF v1 and v2 but not v3, which is anchor build's default.
+# Since SIMD-0500, devnet refuses new deployments and upgrades built for SBPF v0, v1 or v2.
 anchor build --arch "$SBPF_ARCH"
 [ -f "$SO" ] || fail "$SO missing after build"
 

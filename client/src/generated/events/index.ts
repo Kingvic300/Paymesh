@@ -10,6 +10,7 @@ export * from "./configInitialized";
 export * from "./deposited";
 export * from "./modelPriceUpdated";
 export * from "./modelRegistered";
+export * from "./sessionEnding";
 export * from "./sessionOpened";
 export * from "./sessionReclaimed";
 export * from "./usageSettled";

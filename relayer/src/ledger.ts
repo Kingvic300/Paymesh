@@ -117,6 +117,12 @@ export class Ledger {
   }
 }
 
+/** expires_at of a session that only ends when it is settled or its owner ends it. */
+export const NO_EXPIRY = 2n ** 63n - 1n;
+
+/** Null for a session with no expiry. */
+export const expiryJson = (expiresAt: bigint) => (expiresAt === NO_EXPIRY ? null : jsonInt(expiresAt));
+
 /** JSON-safe integer: a number when exact, otherwise a decimal string. */
 export function jsonInt(value: bigint): number | string {
   return value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : value.toString();

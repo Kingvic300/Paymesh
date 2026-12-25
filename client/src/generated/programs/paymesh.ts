@@ -49,6 +49,7 @@ import {
 } from "../accounts";
 import {
   getDepositInstructionAsync,
+  getEndSessionInstruction,
   getInitializeConfigInstructionAsync,
   getInitializeVaultInstructionAsync,
   getOpenSessionInstructionAsync,
@@ -58,6 +59,7 @@ import {
   getUpdateModelPriceInstructionAsync,
   getWithdrawInstructionAsync,
   parseDepositInstruction,
+  parseEndSessionInstruction,
   parseInitializeConfigInstruction,
   parseInitializeVaultInstruction,
   parseOpenSessionInstruction,
@@ -67,10 +69,12 @@ import {
   parseUpdateModelPriceInstruction,
   parseWithdrawInstruction,
   type DepositAsyncInput,
+  type EndSessionInput,
   type InitializeConfigAsyncInput,
   type InitializeVaultAsyncInput,
   type OpenSessionAsyncInput,
   type ParsedDepositInstruction,
+  type ParsedEndSessionInstruction,
   type ParsedInitializeConfigInstruction,
   type ParsedInitializeVaultInstruction,
   type ParsedOpenSessionInstruction,
@@ -93,7 +97,7 @@ import {
 } from "../pdas";
 
 export const PAYMESH_PROGRAM_ADDRESS =
-  "7maTNWbtCpuCXeRUVCNDR2a9YU7kaeUqtvrqz4ustyyi" as Address<"7maTNWbtCpuCXeRUVCNDR2a9YU7kaeUqtvrqz4ustyyi">;
+  "HUjejXGAtBHwRrXAN8MbfxNJ9oAA6MiJoZeRQ38mZV7d" as Address<"HUjejXGAtBHwRrXAN8MbfxNJ9oAA6MiJoZeRQ38mZV7d">;
 
 export enum PaymeshAccount {
   Config,
@@ -161,6 +165,7 @@ export enum PaymeshEvent {
   Deposited,
   ModelPriceUpdated,
   ModelRegistered,
+  SessionEnding,
   SessionOpened,
   SessionReclaimed,
   UsageSettled,
@@ -215,6 +220,17 @@ export function identifyPaymeshEvent(
     )
   ) {
     return PaymeshEvent.ModelRegistered;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([129, 7, 100, 98, 53, 181, 175, 17]),
+      ),
+      0,
+    )
+  ) {
+    return PaymeshEvent.SessionEnding;
   }
   if (
     containsBytes(
@@ -278,6 +294,7 @@ export function identifyPaymeshEvent(
 
 export enum PaymeshInstruction {
   Deposit,
+  EndSession,
   InitializeConfig,
   InitializeVault,
   OpenSession,
@@ -302,6 +319,17 @@ export function identifyPaymeshInstruction(
     )
   ) {
     return PaymeshInstruction.Deposit;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([11, 244, 61, 154, 212, 249, 15, 66]),
+      ),
+      0,
+    )
+  ) {
+    return PaymeshInstruction.EndSession;
   }
   if (
     containsBytes(
@@ -398,11 +426,14 @@ export function identifyPaymeshInstruction(
 }
 
 export type ParsedPaymeshInstruction<
-  TProgram extends string = "7maTNWbtCpuCXeRUVCNDR2a9YU7kaeUqtvrqz4ustyyi",
+  TProgram extends string = "HUjejXGAtBHwRrXAN8MbfxNJ9oAA6MiJoZeRQ38mZV7d",
 > =
   | ({
       instructionType: PaymeshInstruction.Deposit;
     } & ParsedDepositInstruction<TProgram>)
+  | ({
+      instructionType: PaymeshInstruction.EndSession;
+    } & ParsedEndSessionInstruction<TProgram>)
   | ({
       instructionType: PaymeshInstruction.InitializeConfig;
     } & ParsedInitializeConfigInstruction<TProgram>)
@@ -438,6 +469,13 @@ export function parsePaymeshInstruction<TProgram extends string>(
       return {
         instructionType: PaymeshInstruction.Deposit,
         ...parseDepositInstruction(instruction),
+      };
+    }
+    case PaymeshInstruction.EndSession: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: PaymeshInstruction.EndSession,
+        ...parseEndSessionInstruction(instruction),
       };
     }
     case PaymeshInstruction.InitializeConfig: {
@@ -528,6 +566,9 @@ export type PaymeshPluginInstructions = {
   deposit: (
     input: DepositAsyncInput,
   ) => ReturnType<typeof getDepositInstructionAsync> & SelfPlanAndSendFunctions;
+  endSession: (
+    input: EndSessionInput,
+  ) => ReturnType<typeof getEndSessionInstruction> & SelfPlanAndSendFunctions;
   initializeConfig: (
     input: InitializeConfigAsyncInput,
   ) => ReturnType<typeof getInitializeConfigInstructionAsync> &
@@ -592,6 +633,11 @@ export function paymeshProgram() {
             addSelfPlanAndSendFunctions(
               client,
               getDepositInstructionAsync(input),
+            ),
+          endSession: (input) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getEndSessionInstruction(input),
             ),
           initializeConfig: (input) =>
             addSelfPlanAndSendFunctions(

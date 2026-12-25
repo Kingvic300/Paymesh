@@ -1,15 +1,17 @@
 {
   "cluster": "devnet",
-  "programId": "7maTNWbtCpuCXeRUVCNDR2a9YU7kaeUqtvrqz4ustyyi",
+  "programId": "HUjejXGAtBHwRrXAN8MbfxNJ9oAA6MiJoZeRQ38mZV7d",
+  "previousProgramId": "7maTNWbtCpuCXeRUVCNDR2a9YU7kaeUqtvrqz4ustyyi",
   "usdcMint": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
-  "mockUsdtMint": "FuLjr7GLgaa6Ciz24YPE1BQdJbmJXRp3AihgPSyEwmb7",
-  "relayer": "k3WgqDZLVkKFdmUpFEJ16wketGbzDa6CYU1v1sdmow5",
+  "mockUsdtMint": null,
+  "relayer": "E1MQdyCGf3YkDAK882RtHUxMBrgFQSvuZe6ATM1prknV",
   "relayerUrl": null,
   "config": {
     "feeBps": 250,
     "disputeWindowSecs": 86400,
     "priceTimelockSecs": 3600
   },
+  "noExpiry": true,
   "models": [
     {
       "id": 1,
@@ -22,6 +24,107 @@
       "alias": "llama-3.3-70b",
       "promptRate": 590000,
       "completionRate": 790000
+    },
+    {
+      "id": 3,
+      "alias": "claude-haiku-5.5",
+      "promptRate": 100000,
+      "completionRate": 500000,
+      "maxPrompt": 95000
+    },
+    {
+      "id": 4,
+      "alias": "gemini-3.1-flash-lite-image",
+      "promptRate": 250000,
+      "completionRate": 30000000
+    },
+    {
+      "id": 5,
+      "alias": "gpt-6-luna",
+      "promptRate": 100000,
+      "completionRate": 500000,
+      "maxPrompt": 250000
+    },
+    {
+      "id": 6,
+      "alias": "claude-sonnet-5.6",
+      "promptRate": 2000000,
+      "completionRate": 10000000
+    },
+    {
+      "id": 7,
+      "alias": "gemini-3.8-flash",
+      "promptRate": 825000,
+      "completionRate": 4125000
+    },
+    {
+      "id": 8,
+      "alias": "qwen4-max",
+      "promptRate": 1425000,
+      "completionRate": 4275000
+    },
+    {
+      "id": 9,
+      "alias": "gpt-6.2-sol",
+      "promptRate": 2000000,
+      "completionRate": 10000000,
+      "maxPrompt": 250000
+    },
+    {
+      "id": 10,
+      "alias": "claude-opus-5.6",
+      "promptRate": 4000000,
+      "completionRate": 20000000
+    },
+    {
+      "id": 11,
+      "alias": "gemini-4-hydrogen",
+      "promptRate": 1500000,
+      "completionRate": 7500000
+    },
+    {
+      "id": 12,
+      "alias": "grok-4.7",
+      "promptRate": 2000000,
+      "completionRate": 6000000,
+      "maxPrompt": 190000
+    },
+    {
+      "id": 13,
+      "alias": "deepseek-v4.1-flash",
+      "promptRate": 300000,
+      "completionRate": 1200000
+    },
+    {
+      "id": 14,
+      "alias": "mistral-large-4",
+      "promptRate": 700000,
+      "completionRate": 2100000
+    },
+    {
+      "id": 15,
+      "alias": "kimi-k3.1-pro",
+      "promptRate": 2000000,
+      "completionRate": 10000000
+    },
+    {
+      "id": 16,
+      "alias": "glm-5.4",
+      "promptRate": 1400000,
+      "completionRate": 4400000
+    },
+    {
+      "id": 17,
+      "alias": "minimax-m4",
+      "promptRate": 800000,
+      "completionRate": 3100000
+    },
+    {
+      "id": 18,
+      "alias": "gpt-6.1-terra",
+      "promptRate": 1000000,
+      "completionRate": 5000000,
+      "maxPrompt": 250000
     }
   ]
 }

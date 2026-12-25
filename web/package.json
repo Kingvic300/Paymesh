@@ -10,6 +10,7 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
+    "@gsap/react": "^2.1.2",
     "@paymesh/client": "workspace:*",
     "@solana-program/token": "0.17.0",
     "@solana/kit": "8.4.0",
@@ -17,6 +18,10 @@
     "@solana/kit-plugin-signer": "0.19.0",
     "@solana/kit-plugin-wallet": "0.21.0",
     "@solana/react": "8.4.0",
+    "fflate": "^0.8.4",
+    "gsap": "^3.15.1",
+    "lowlight": "^3.3.0",
+    "pdfjs-dist": "^6.5.438",
     "react": "19.3.0",
     "react-dom": "19.3.0"
   },

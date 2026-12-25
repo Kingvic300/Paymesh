@@ -47,12 +47,24 @@ export class SettlementWorker {
     this.running = true;
     try {
       for (const usage of this.deps.store.unsettled()) {
-        outcomes.set(usage.sessionPubkey, await this.process(usage));
+        outcomes.set(usage.sessionPubkey, await this.attempt(usage));
       }
     } finally {
       this.running = false;
     }
     return outcomes;
+  }
+
+  /** A session whose chain reads fail is tried again next tick. It must not stop the others, or the relayer. */
+  private async attempt(usage: UsageRecord): Promise<SettleOutcome> {
+    try {
+      return await this.process(usage);
+    } catch (error) {
+      const kind = error instanceof Error ? error.name : typeof error;
+      this.deps.ledger.endSettle(usage.sessionPubkey);
+      console.error(JSON.stringify({ event: "check_failed", session: usage.sessionPubkey, kind }));
+      return { status: "failed", error: kind };
+    }
   }
 
   private trigger(usage: UsageRecord, session: SessionState, pending: bigint, now: bigint): Trigger | null {

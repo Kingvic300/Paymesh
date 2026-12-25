@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { createApp } from "../src/app";
 import { hashKey } from "../src/auth";
 import type { SessionState } from "../src/chain/types";
-import { Ledger } from "../src/ledger";
+import { Ledger, NO_EXPIRY } from "../src/ledger";
 import { charge } from "../src/pricing";
 import { Store } from "../src/store";
 import { fitToReservation, SettlementWorker } from "../src/worker";
@@ -199,4 +199,56 @@ test("the expiry window scales with the session so short sessions are not settle
   assert.equal((await worker.tick()).get(short.address)?.status, "skipped", "not settled on first use");
   chain.clock.now += 61n;
   assert.equal((await worker.tick()).get(short.address)?.status, "settled", "settled inside the final minute");
+});
+
+test("a chain read that fails skips that session for one tick and leaves the others alone", async () => {
+  const chain = fakeChain();
+  const deps = testDeps({ chain, config: testConfig({ settleThresholdBps: 1 }) });
+  const [bad, good] = [openSession(chain, randomAddress()), openSession(chain, randomAddress())];
+  for (const session of [bad, good]) deps.store.addUsage(session.address, 1, 1_000_000, 0, 0, NOW_SECS);
+  const read = chain.getSession;
+  chain.getSession = async (address) => {
+    if (address === bad.address) throw new Error("HTTP error (429)");
+    return read(address);
+  };
+  const worker = new SettlementWorker(deps);
+  const first = await worker.tick();
+  assert.equal(first.get(bad.address)!.status, "failed");
+  assert.equal(first.get(good.address)!.status, "settled");
+
+  chain.getSession = read;
+  assert.equal((await worker.tick()).get(bad.address)!.status, "settled");
+});
+
+test("a failed read after settling began lets the session take requests again", async () => {
+  const chain = fakeChain();
+  const deps = testDeps({ chain, config: testConfig({ settleThresholdBps: 1 }) });
+  const session = openSession(chain, randomAddress());
+  deps.store.addUsage(session.address, 1, 1_000_000, 0, 0, NOW_SECS);
+  const read = chain.getModel;
+  let reads = 0;
+  chain.getModel = async (id) => {
+    if (++reads > 1) throw new Error("HTTP error (429)");
+    return read(id);
+  };
+  let ended = 0;
+  const endSettle = deps.ledger.endSettle.bind(deps.ledger);
+  deps.ledger.endSettle = (key) => (ended++, endSettle(key));
+  assert.equal((await new SettlementWorker(deps).tick()).get(session.address)!.status, "failed");
+  assert.equal(ended, 1);
+  assert.equal(chain.settlements.length, 0);
+});
+
+test("a session with no expiry settles only once its owner ends it, the threshold is reached or it is closed", async () => {
+  const { chain, deps, worker } = setup();
+  const session = openSession(chain, randomAddress(), { reservedAmount: 1_000_000n, expiresAt: NO_EXPIRY });
+  deps.store.addUsage(session.address, 1, 10, 10, 0, NOW_SECS);
+  chain.clock.now += 365n * 86_400n;
+  assert.equal((await worker.tick()).get(session.address)?.status, "skipped");
+
+  // Ending it leaves a day of notice. The worker settles before that runs out.
+  session.expiresAt = chain.clock.now + 86_400n;
+  assert.equal((await worker.tick()).get(session.address)?.status, "skipped");
+  chain.clock.now += 86_400n - 590n;
+  assert.equal((await worker.tick()).get(session.address)?.status, "settled");
 });

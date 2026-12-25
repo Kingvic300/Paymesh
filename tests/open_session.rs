@@ -279,6 +279,11 @@ fn duration_below_minimum_is_rejected() {
 }
 
 #[test]
+fn negative_duration_is_rejected() {
+    Fixture::new().assert_error(7, 5, -1, PaymeshError::InvalidDuration);
+}
+
+#[test]
 fn duration_above_maximum_is_rejected() {
     Fixture::new().assert_error(7, 5, MAX_SESSION_SECS + 1, PaymeshError::InvalidDuration);
 }

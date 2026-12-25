@@ -4,10 +4,16 @@ import type { MintInfo } from "../chain";
 import { formatUnits } from "../format";
 import type { FeedEntry } from "../hooks";
 import type { ActivityEntry } from "../relayer";
+import { Brand, brandOf } from "./Brand";
+import { Icon } from "./icons";
 
 const CLIENTS: Record<string, string> = {
   opencode: "OpenCode",
-  playground: "Playground",
+  cline: "Cline",
+  aider: "Aider",
+  cursor: "Cursor",
+  continue: "Continue",
+  playground: "Chat",
   curl: "curl",
   "ai-sdk": "AI SDK",
   "openai-sdk": "OpenAI SDK",
@@ -20,7 +26,7 @@ function ago(unixSecs: number, now: number): string {
   if (secs < 60) return `${secs}s ago`;
   if (secs < 3_600) return `${Math.floor(secs / 60)}m ago`;
   if (secs < 86_400) return `${Math.floor(secs / 3_600)}h ago`;
-  return new Date(unixSecs * 1000).toLocaleDateString();
+  return new Date(unixSecs * 1000).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
 function useNow() {
@@ -36,15 +42,18 @@ export function ActivityList({ entries, mint, showSession = false }: { entries: 
   const now = useNow();
   return (
     <ul className="activity">
-      {entries.map((entry) => (
+      {entries.map((entry) => {
+        const model = brandOf(entry.model);
+        const client = CLIENTS[entry.client] ?? entry.client;
+        const tool = brandOf(client);
+        return (
         <li key={`${"session" in entry ? entry.session.address : ""}-${entry.id}`} className="activity-row">
-          <span className={`client client-${CLIENTS[entry.client] ? entry.client : "other"}`}>{CLIENTS[entry.client] ?? entry.client}</span>
+          <span className="activity-logo">{tool ? <Brand name={tool} size={22} /> : <Icon name={entry.client === "playground" ? "chat" : "code"} />}</span>
           <div className="activity-main">
-            <strong>{entry.model}</strong>
+            <strong>{client}</strong>
             <span className="muted small">
-              {entry.prompt_tokens.toLocaleString()} in · {entry.completion_tokens.toLocaleString()} out
-              {showSession && "session" in entry ? ` · session #${String(entry.session.data.sessionId)}` : ""}
-              {entry.key_name ? ` · ${entry.key_name}` : ""}
+              {model ? <Brand name={model} size={14} /> : null} {entry.model}, {(entry.prompt_tokens + entry.completion_tokens).toLocaleString()} tokens
+              {showSession && "session" in entry ? <span className="row-session">, session #{String(entry.session.data.sessionId)}</span> : null}
             </span>
           </div>
           <div className="activity-side">
@@ -54,7 +63,8 @@ export function ActivityList({ entries, mint, showSession = false }: { entries: 
             <span className="muted small">{ago(entry.created_at, now)}</span>
           </div>
         </li>
-      ))}
+        );
+      })}
     </ul>
   );
 }

@@ -22,6 +22,9 @@ export function errorResponse(c: Context, error: ApiError) {
 export const invalidRequest = (message: string, code = "invalid_request") =>
   new ApiError(400, "invalid_request_error", code, message);
 
+export const chainUnavailable = () =>
+  new ApiError(503, "api_error", "chain_unavailable", "Solana's RPC server is busy or unreachable, so nothing was charged. Try again in a few seconds.");
+
 const RENEW = "Open a new session with `br session open --cap <amount> --model <model>` and create a key for it with `br key create`";
 
 function iso(unixSecs: bigint): string {
@@ -57,6 +60,9 @@ export const allowanceUnavailable = () =>
     "allowance_unavailable",
     "the allowance funding this session has expired or was revoked. Contact your sponsor.",
   );
+
+export const chatLimitReached = (limit: number, what: "messages" | "pictures", resetsAt: number) =>
+  new ApiError(429, "rate_limit_error", "chat_limit_reached", `chat is limited to ${limit} ${what} a day on this network. The next one is free at ${iso(BigInt(resetsAt))}`);
 
 export const modelNotAllowed = (requested: string, allowed: string[]) =>
   new ApiError(

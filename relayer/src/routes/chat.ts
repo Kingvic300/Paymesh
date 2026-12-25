@@ -1,19 +1,22 @@
+import { networkCode } from "../providers/openai";
 import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 
 import type { Deps } from "../app";
 import { verifyApiKey } from "../auth";
+import { CHAT_CLIENT, ChatLimit } from "../chat-limit";
 import {
   invalidRequest,
   sessionCapExhausted,
   upstreamError,
 } from "../errors";
-import { type ActiveSession, jsonInt, type ModelChoice, worstCaseRates } from "../ledger";
+import { type ActiveSession, jsonInt, type ModelChoice, NO_EXPIRY, worstCaseRates } from "../ledger";
 import { charge, type Rates } from "../pricing";
 import {
   type ChatMessage,
   type ChatRequest,
+  type ContentPart,
   PASSTHROUGH_OPTIONS,
   type ToolCall,
   type ToolCallDelta,
@@ -28,8 +31,13 @@ const RATE_DENOMINATOR = 1_000_000n;
 const PROMPT_ESTIMATE_NUM = 5n;
 const PROMPT_ESTIMATE_DEN = 4n;
 const CHARS_PER_TOKEN = 4;
+/** What a drawn picture costs when the client leaves before the provider reports usage. */
+const TOKENS_PER_DRAWN_IMAGE = 1_120;
 const ROLES = new Set(["system", "developer", "user", "assistant", "tool"]);
 const MAX_TOOLS = 128;
+const MAX_PICTURES = 6;
+// Only pictures sent in the request itself: a link would make the provider fetch an address the caller chose.
+const PICTURE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/;
 
 type Body = {
   model: string;
@@ -42,9 +50,20 @@ type Body = {
   options: ChatRequest["options"];
 };
 
-function textOf(content: unknown): string | null {
+function contentOf(content: unknown, role: string, index: number): ChatMessage["content"] {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
+    if (content.some((part) => part?.type === "image_url")) {
+      if (role !== "user") throw invalidRequest(`messages[${index}]: only user messages can hold pictures`);
+      return content.map((part): ContentPart => {
+        if (part?.type === "text" && typeof part.text === "string") return { type: "text", text: part.text };
+        const url = part?.type === "image_url" ? part.image_url?.url : null;
+        if (typeof url !== "string" || !PICTURE.test(url)) {
+          throw invalidRequest(`messages[${index}]: pictures must be PNG, JPEG, WebP or GIF data URLs`);
+        }
+        return { type: "image_url", image_url: { url } };
+      });
+    }
     const parts = content.map((part) => (part?.type === "text" && typeof part.text === "string" ? part.text : null));
     return parts.every((part) => part !== null) ? parts.join("") : null;
   }
@@ -65,7 +84,7 @@ function parseToolCalls(raw: unknown, index: number): ToolCall[] | undefined {
 function parseMessage(message: any, index: number): ChatMessage {
   if (!ROLES.has(message?.role)) throw invalidRequest(`messages[${index}] has an unsupported role`);
   const toolCalls = message.role === "assistant" ? parseToolCalls(message.tool_calls, index) : undefined;
-  const content = message.content === null || message.content === undefined ? null : textOf(message.content);
+  const content = message.content === null || message.content === undefined ? null : contentOf(message.content, message.role, index);
   if (content === null && !(toolCalls && toolCalls.length > 0)) {
     throw invalidRequest(`messages[${index}] must have text content`);
   }
@@ -81,10 +100,15 @@ function parseMessage(message: any, index: number): ChatMessage {
   };
 }
 
+function picturesIn(messages: ChatMessage[]): number {
+  return messages.reduce((sum, { content }) => sum + (Array.isArray(content) ? content.filter((part) => part.type === "image_url").length : 0), 0);
+}
+
 function parseBody(raw: any): Body {
   if (!raw || typeof raw.model !== "string") throw invalidRequest("model is required");
   if (!Array.isArray(raw.messages) || raw.messages.length === 0) throw invalidRequest("messages must be a non-empty array");
-  const messages = raw.messages.map(parseMessage);
+  const messages: ChatMessage[] = raw.messages.map(parseMessage);
+  if (picturesIn(messages) > MAX_PICTURES) throw invalidRequest(`a request can hold at most ${MAX_PICTURES} pictures`);
   const maxTokens = raw.max_completion_tokens ?? raw.max_tokens ?? null;
   if (maxTokens !== null && (!Number.isInteger(maxTokens) || maxTokens < 1)) {
     throw invalidRequest("max_tokens must be a positive integer");
@@ -107,6 +131,8 @@ function parseBody(raw: any): Body {
     options,
   };
 }
+
+const imagePart = (url: string) => ({ type: "image_url" as const, image_url: { url } });
 
 /** Assembles streamed tool-call deltas into complete OpenAI tool calls. */
 class ToolCallBuffer {
@@ -179,6 +205,7 @@ export function clientLabel(source: string | undefined, userAgent: string | unde
 export function chatRoutes(deps: Deps) {
   const routes = new Hono();
   const limiter = new RateLimiter(deps.config.rateLimitPerMinute);
+  const chatLimit = new ChatLimit();
 
   routes.post("/chat/completions", async (c) => {
     const key = verifyApiKey(deps.store, c.req.header("Authorization"));
@@ -186,6 +213,11 @@ export function chatRoutes(deps: Deps) {
     const body = parseBody(await c.req.json().catch(() => null));
     const active = await deps.ledger.resolve(key);
     const choice = deps.ledger.choose(active, body.model);
+    const skills = deps.status?.skillsOf(choice.alias);
+    // Refused before anything is held: a text-only provider would fail the request, or quietly ignore the picture.
+    if (!skills?.sees && picturesIn(body.messages) > 0) {
+      throw invalidRequest(`${choice.alias.alias} can't see pictures`, "pictures_not_supported");
+    }
     const client = clientLabel(c.req.header("X-Paymesh-Source"), c.req.header("User-Agent"));
 
     const rates = worstCaseRates(choice.model);
@@ -196,9 +228,14 @@ export function chatRoutes(deps: Deps) {
       tools: body.tools,
       toolChoice: body.toolChoice,
       options: body.options,
+      ...(skills?.draws ? { draws: true } : {}),
+      ...(choice.alias.maxPrice ? { maxPrice: choice.alias.maxPrice } : {}),
     };
     const provider = (choice.alias.provider && deps.providers.get(choice.alias.provider)) || deps.provider;
     const estimatedPrompt = provider.countTokens(request);
+    if (choice.alias.maxPrompt && estimatedPrompt > choice.alias.maxPrompt) {
+      throw invalidRequest(`${choice.alias.alias} takes up to ${choice.alias.maxPrompt} prompt tokens here, and this has about ${estimatedPrompt}`, "prompt_too_long");
+    }
     const paddedPrompt = (BigInt(estimatedPrompt) * PROMPT_ESTIMATE_NUM + PROMPT_ESTIMATE_DEN - 1n) / PROMPT_ESTIMATE_DEN;
 
     // No awaits from here until the hold is placed, so concurrent requests see each other's holds.
@@ -206,6 +243,7 @@ export function chatRoutes(deps: Deps) {
     const remaining = deps.ledger.remaining(active);
     const affordable = affordableCompletion(remaining, paddedPrompt, rates);
     if (affordable < 1n) throw sessionCapExhausted(remaining, active.session.reservedAmount);
+    const written = client === CHAT_CLIENT ? chatLimit.take(deps, key.ownerPubkey, Boolean(skills?.draws)) : () => {};
     request.maxTokens = Number(affordable < BigInt(request.maxTokens) ? affordable : BigInt(request.maxTokens));
     const hold = maxCost(paddedPrompt, BigInt(request.maxTokens), rates);
     deps.ledger.hold(sessionKey, hold);
@@ -216,6 +254,7 @@ export function chatRoutes(deps: Deps) {
       if (released) return 0n;
       released = true;
       deps.ledger.release(sessionKey, hold);
+      written();
       if (!usage) return 0n;
       deps.store.addUsage(
         sessionKey,
@@ -226,6 +265,7 @@ export function chatRoutes(deps: Deps) {
         deps.nowSecs(),
       );
       const after = deps.ledger.pendingCharge(deps.store.getUsage(sessionKey), active.models);
+      deps.status?.worked(choice.alias);
       log(active, choice, usage, estimatedPrompt, after - before);
       deps.store.logRequest({
         sessionPubkey: sessionKey,
@@ -241,23 +281,25 @@ export function chatRoutes(deps: Deps) {
     };
 
     c.header("X-Paymesh-Session", sessionKey);
-    c.header("X-Paymesh-Session-Expires", String(active.session.expiresAt));
+    c.header("X-Paymesh-Session-Expires", active.session.expiresAt === NO_EXPIRY ? "never" : String(active.session.expiresAt));
     const id = `chatcmpl-${randomBytes(12).toString("hex")}`;
     const created = deps.nowSecs();
 
     if (!body.stream) {
       let content = "";
       let usage: Usage | null = null;
+      const images: string[] = [];
       const toolCalls = new ToolCallBuffer();
       try {
         for await (const chunk of provider.chat(request)) {
           if (chunk.type === "delta") content += chunk.content;
+          else if (chunk.type === "image") images.push(chunk.url);
           else if (chunk.type === "tool_call") toolCalls.add(chunk.delta);
           else usage = chunk.usage;
         }
       } catch (error) {
         settle(null);
-        logUpstreamFailure(active, choice, error);
+        upstreamFailed(deps, active, choice, error);
         throw upstreamError(error instanceof UpstreamStatusError ? error.status : undefined);
       }
       if (!usage) {
@@ -279,6 +321,7 @@ export function chatRoutes(deps: Deps) {
               role: "assistant",
               content: content || (toolCalls.size > 0 ? null : ""),
               ...(toolCalls.size > 0 ? { tool_calls: toolCalls.list() } : {}),
+              ...(images.length > 0 ? { images: images.map(imagePart) } : {}),
             },
             finish_reason: finishReason(usage, request.maxTokens, toolCalls.size),
           },
@@ -297,6 +340,7 @@ export function chatRoutes(deps: Deps) {
     const controller = new AbortController();
     return streamSSE(c, async (stream) => {
       let streamedChars = 0;
+      let pictures = 0;
       let usage: Usage | null = null;
       const toolCalls = new ToolCallBuffer();
       const frame = (delta: Record<string, unknown>, finish: string | null) => ({
@@ -311,7 +355,7 @@ export function chatRoutes(deps: Deps) {
         // Bill what was already delivered so aborting early is not free inference.
         settle({
           promptTokens: estimatedPrompt,
-          completionTokens: Math.ceil((streamedChars + toolCalls.chars) / CHARS_PER_TOKEN),
+          completionTokens: Math.ceil((streamedChars + toolCalls.chars) / CHARS_PER_TOKEN) + pictures * TOKENS_PER_DRAWN_IMAGE,
         });
       });
 
@@ -328,13 +372,18 @@ export function chatRoutes(deps: Deps) {
             await stream.writeSSE({ data: JSON.stringify(frame(toolCallFrameDelta(chunk.delta), null)) });
             continue;
           }
+          if (chunk.type === "image") {
+            pictures += 1;
+            await stream.writeSSE({ data: JSON.stringify(frame({ images: [imagePart(chunk.url)] }, null)) });
+            continue;
+          }
           streamedChars += chunk.content.length;
           await stream.writeSSE({ data: JSON.stringify(frame({ content: chunk.content }, null)) });
         }
       } catch (error) {
         if (stream.aborted) return;
         settle(null);
-        logUpstreamFailure(active, choice, error);
+        upstreamFailed(deps, active, choice, error);
         const failure = upstreamError(error instanceof UpstreamStatusError ? error.status : undefined);
         await stream.writeSSE({ data: JSON.stringify({ error: { message: failure.message, type: failure.type, code: failure.code } }) });
         await stream.writeSSE({ data: "[DONE]" });
@@ -391,14 +440,15 @@ function log(active: ActiveSession, choice: ModelChoice, usage: Usage, estimated
 
 
 // Status codes only: upstream messages and network errors can carry request content or credentials.
-function logUpstreamFailure(active: ActiveSession, choice: ModelChoice, error: unknown) {
+function upstreamFailed(deps: Deps, active: ActiveSession, choice: ModelChoice, error: unknown) {
+  deps.status?.failed(choice.alias.alias, error);
   console.error(
     JSON.stringify({
       event: "upstream_error",
       session: active.session.address,
       model: choice.alias.alias,
       provider: choice.alias.provider ?? "mock",
-      ...(error instanceof UpstreamStatusError ? { status: error.status } : { kind: error instanceof Error ? error.name : typeof error }),
+      ...(error instanceof UpstreamStatusError ? { status: error.status } : { kind: error instanceof Error ? error.name : typeof error, code: networkCode(error) }),
     }),
   );
 }

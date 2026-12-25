@@ -16,6 +16,9 @@ the file names the environment variable holding each key, never the key itself. 
 registered on-chain, where its price lives. With no provider, a mock answers on localnet only;
 elsewhere the relayer refuses to start unless `ALLOW_MOCK_PROVIDER=1`.
 
+OpenRouter serves one model from many hosts at different prices, so it is told to skip any host that
+charges more than the model's on-chain price.
+
 ## API
 
 | Route | Auth | |
@@ -33,6 +36,10 @@ elsewhere the relayer refuses to start unless `ALLOW_MOCK_PROVIDER=1`.
 | `GET /v1/sessions` | wallet | your sessions with per-model usage and settlement status |
 | `GET /v1/sessions/:address/requests` | wallet | a session's request log |
 | `POST /v1/sessions/:address/close` | wallet | settle a session without its key |
+| `POST /v1/topups` | wallet | open a Klyro payment for `{ "amount": "10" }` USDC |
+| `GET /v1/topups` | wallet | your top-ups, newest first |
+| `POST /v1/topups/:id/check` | wallet | check one now instead of waiting for the worker |
+| `POST /v1/klyro/webhook` | Klyro signature | prompts a check; the payment is always read back from Klyro |
 
 API keys are sent as `Authorization: Bearer brk_live_...`. Wallet routes take `X-Paymesh-Address`,
 `X-Paymesh-Timestamp` (within 5 minutes), and `X-Paymesh-Signature`, a base58 Ed25519
@@ -57,6 +64,16 @@ Errors use the OpenAI envelope `{ "error": { "message", "type", "code" } }`. Res
 - Usage is written to SQLite before the response ends. An aborted stream bills what was delivered.
 - The worker submits raw token counts only. A session settles once: when closed, at
   `SETTLE_THRESHOLD_BPS` of its cap, or within `SETTLE_BEFORE_EXPIRY_SECS` of expiry.
+
+## Klyro top-ups
+
+Off unless every `KLYRO_*` variable is set. The user pays USDC on Stellar in the Klyro popup. When Klyro
+reports it paid, the treasury keypair sends the same USDC on Solana to the user's own wallet, and they
+deposit it themselves. The transfer's signature is stored before it is sent, so a crash cannot pay twice.
+
+The operator holds the money between those two transfers, and has to keep the treasury funded: with an
+empty treasury, paid top-ups wait and are retried. The relayer asks Klyro which network it runs on and
+refuses to open a payment on Stellar mainnet while Paymesh runs on devnet or localnet.
 
 ## Security
 

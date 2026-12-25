@@ -1,8 +1,16 @@
 import {
+  address as toAddress,
   type Address,
+  assertIsFullySignedTransaction,
+  assertIsTransactionWithinSizeLimit,
   createClient,
   createKeyPairSignerFromBytes,
-  createSolanaRpc,
+  createNoopSigner,
+  getBase58Encoder,
+  getBase64EncodedWireTransaction,
+  getBase64Encoder,
+  getTransactionDecoder,
+  partiallySignTransactionMessageWithSigners,
   type Instruction,
   type KeyPairSigner,
   type SignatureBytes,
@@ -13,9 +21,10 @@ import { signer } from "@solana/kit-plugin-signer";
 import { walletSigner } from "@solana/kit-plugin-wallet";
 
 import { rpcUrl, walletChain } from "./config";
+import { connectKlyroSolana, signMessageWithKlyro, signTransactionWithKlyro } from "./klyro";
+import { deliver, prepare, signAndSend } from "./send";
 
-/** Read-only RPC shared by every view. */
-export const rpc = createSolanaRpc(rpcUrl);
+export { rpc } from "./chain-rpc";
 
 /** Wallet Standard client: the connected wallet signs and pays. */
 export const walletClient = createClient()
@@ -24,9 +33,9 @@ export const walletClient = createClient()
 
 export type WalletClient = typeof walletClient;
 
-/** Whoever is acting: a real wallet or the local demo keypair. */
+/** Whoever is acting: a real wallet, a Klyro account or the local demo keypair. */
 export type Identity = {
-  kind: "wallet" | "demo";
+  kind: "wallet" | "klyro" | "demo";
   address: Address;
   label: string;
   /** Signs the instructions that name this identity as their user. */
@@ -41,12 +50,65 @@ export function walletIdentity(address: Address, label: string, signer: Transact
     address,
     label,
     signer,
-    async send(instructions) {
-      const result = await walletClient.sendTransaction(instructions);
-      return String(result.context.signature);
-    },
+    send: (instructions) => signAndSend(instructions, signer),
     signMessage: (message) => walletClient.wallet.signMessage(message),
   };
+}
+
+const KLYRO_STORAGE_KEY = "paymesh.klyroAddress";
+
+/** The key stays in Klyro. Each signature opens its window, so call these from a click. */
+export function klyroIdentity(appId: string, address: Address): Identity {
+  const signer = createNoopSigner(address);
+  return {
+    kind: "klyro",
+    address,
+    label: "Klyro",
+    signer,
+    async send(instructions) {
+      const prepared = prepare(instructions, signer).then(async ({ message, lastValidBlockHeight }) => ({
+        transaction: await partiallySignTransactionMessageWithSigners(message),
+        lastValidBlockHeight,
+      }));
+      const reply = await signTransactionWithKlyro(appId, address, prepared.then(({ transaction }) => getBase64EncodedWireTransaction(transaction)));
+      const { transaction, lastValidBlockHeight } = await prepared;
+      // Only the signature is taken from the reply, so what is sent is what was built here.
+      const signed = { ...transaction, signatures: getTransactionDecoder().decode(getBase64Encoder().encode(reply.transaction)).signatures };
+      assertIsFullySignedTransaction(signed);
+      assertIsTransactionWithinSizeLimit(signed);
+      return deliver(signed, lastValidBlockHeight);
+    },
+    async signMessage(message) {
+      const { signature } = await signMessageWithKlyro(appId, address, new TextDecoder().decode(message));
+      return getBase58Encoder().encode(signature) as SignatureBytes;
+    },
+  };
+}
+
+export async function connectKlyro(appId: string): Promise<Identity> {
+  const identity = klyroIdentity(appId, toAddress((await connectKlyroSolana(appId)).address));
+  try {
+    localStorage.setItem(KLYRO_STORAGE_KEY, identity.address);
+  } catch {
+    // Storage unavailable; they sign in again after a reload.
+  }
+  return identity;
+}
+
+export function storedKlyro(appId: string): Identity | null {
+  try {
+    return klyroIdentity(appId, toAddress(localStorage.getItem(KLYRO_STORAGE_KEY) ?? ""));
+  } catch {
+    return null;
+  }
+}
+
+export function forgetKlyro(): void {
+  try {
+    localStorage.removeItem(KLYRO_STORAGE_KEY);
+  } catch {
+    // Nothing to forget.
+  }
 }
 
 const DEMO_STORAGE_KEY = "paymesh.demoKeypair";

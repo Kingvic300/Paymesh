@@ -15,7 +15,10 @@ import {
   withModelAccounts,
 } from "@paymesh/client";
 
+import { retryRead } from "./retry";
 import type { Chain, ModelState, SessionState, SettleInput } from "./types";
+
+const CLOCK_TTL_MS = 30_000;
 
 export async function createKitChain(options: { rpcUrl: string; relayerKeypair: string }): Promise<Chain> {
   const client = await createClient()
@@ -25,7 +28,7 @@ export async function createKitChain(options: { rpcUrl: string; relayerKeypair: 
   const { rpc } = client;
 
   async function getSession(address: Address): Promise<SessionState | null> {
-    const account = await fetchMaybeSession(rpc, address);
+    const account = await retryRead(() => fetchMaybeSession(rpc, address));
     if (!account.exists) return null;
     const data = account.data;
     return {
@@ -43,7 +46,7 @@ export async function createKitChain(options: { rpcUrl: string; relayerKeypair: 
 
   async function getModel(modelId: number): Promise<ModelState | null> {
     const [key] = await findModelPda({ modelId });
-    const account = await fetchMaybeModel(rpc, key);
+    const account = await retryRead(() => fetchMaybeModel(rpc, key));
     if (!account.exists) return null;
     const { promptRate, completionRate, pendingPromptRate, pendingCompletionRate, effectiveAt, isActive } =
       account.data;
@@ -81,10 +84,16 @@ export async function createKitChain(options: { rpcUrl: string; relayerKeypair: 
     return String(result.context.signature);
   }
 
+  // The chain clock drifts by seconds a day, so its offset from ours is read twice a minute, not on every request.
+  let clock = { offset: 0n, readAt: -Infinity };
   async function now(): Promise<bigint> {
-    const slot = await rpc.getSlot().send();
-    const time = await rpc.getBlockTime(slot).send();
-    return time === null ? BigInt(Math.floor(Date.now() / 1000)) : BigInt(time);
+    const wall = () => BigInt(Math.floor(Date.now() / 1000));
+    if (performance.now() - clock.readAt > CLOCK_TTL_MS) {
+      const slot = await retryRead(() => rpc.getSlot().send());
+      const time = await retryRead(() => rpc.getBlockTime(slot).send());
+      clock = { offset: time === null ? 0n : BigInt(time) - wall(), readAt: performance.now() };
+    }
+    return wall() + clock.offset;
   }
 
   return { relayer: client.payer.address, getSession, getModel, settle, now };

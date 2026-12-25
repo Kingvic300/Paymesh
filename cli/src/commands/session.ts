@@ -3,6 +3,7 @@ import { type Address, address, type Base58EncodedBytes, getBase58Decoder, getBa
 import {
   PAYMESH_PROGRAM_ADDRESS,
   fetchMaybeModel,
+  fetchMaybeSession,
   fetchMaybeVault,
   findModelPda,
   findSessionPda,
@@ -21,6 +22,9 @@ import { loadMint, type MintInfo } from "../mint";
 
 const MIN_SESSION_SECS = 60;
 const MAX_SESSION_SECS = 7 * 24 * 60 * 60;
+// The program reads a duration of 0 as no expiry, and stores it as the largest i64.
+const NO_EXPIRY_SECS = 0;
+const NO_EXPIRY = 2n ** 63n - 1n;
 // Session layout: 8-byte discriminator, then payer_account.
 const PAYER_ACCOUNT_OFFSET = 8n;
 
@@ -28,6 +32,8 @@ type OpenOptions = {
   cap: string;
   hours?: string;
   minutes?: string;
+  /** False for --no-expiry. */
+  expiry: boolean;
   model: string;
   relayer?: string;
   mint: string;
@@ -48,7 +54,11 @@ function show(amount: bigint, mint: MintInfo): string {
   return `${formatUnits(amount, 10n ** BigInt(mint.decimals), mint.decimals)} ${mint.label}`;
 }
 
-function parseDuration(options: OpenOptions): number {
+export function parseDuration(options: Pick<OpenOptions, "hours" | "minutes" | "expiry">): number {
+  if (!options.expiry) {
+    if (options.hours || options.minutes) throw new Error("--no-expiry can't be combined with --hours or --minutes");
+    return NO_EXPIRY_SECS;
+  }
   if (options.hours && options.minutes) {
     throw new Error("pass either --hours or --minutes, not both");
   }
@@ -112,7 +122,8 @@ function nowSecs(): bigint {
   return BigInt(Math.floor(Date.now() / 1000));
 }
 
-function describeExpiry(expiresAt: bigint): string {
+export function describeExpiry(expiresAt: bigint): string {
+  if (expiresAt === NO_EXPIRY) return "no expiry";
   const remaining = Number(expiresAt - nowSecs());
   const when = new Date(Number(expiresAt) * 1000).toISOString();
   if (remaining <= 0) {
@@ -134,12 +145,16 @@ export function registerSessionCommands(program: Command) {
     .requiredOption("--model <models>", "comma-separated model aliases or ids the session may be billed for (max 8)")
     .option("--hours <hours>", "session length in hours (default 24)")
     .option("--minutes <minutes>", "session length in minutes")
+    .option("--no-expiry", "keep the session open until it is settled or you end it")
     .option("--relayer <address>", "relayer allowed to settle (default: deployment relayer)")
     .option(...mintOption)
     .action(async (options: OpenOptions) => {
       const { ctx, mint, vault, state } = await setup(program, options.mint);
       const cap = parseAmount(options.cap, mint.decimals);
       const durationSecs = parseDuration(options);
+      if (durationSecs === NO_EXPIRY_SECS && !ctx.deployment.noExpiry) {
+        throw new Error(`the program on ${ctx.deployment.cluster} does not support --no-expiry yet`);
+      }
       const models = resolveModels(ctx, options.model);
       const relayer = resolveRelayer(ctx, options.relayer);
 
@@ -174,7 +189,7 @@ export function registerSessionCommands(program: Command) {
       console.log(`models:   ${models.map((model) => `${model.alias} (${model.id})`).join(", ")}`);
       console.log(`cap:      ${show(cap, mint)}`);
       console.log(`relayer:  ${relayer}`);
-      console.log(`expiry:   ${describeExpiry(nowSecs() + BigInt(durationSecs))}`);
+      console.log(`expiry:   ${describeExpiry(durationSecs === NO_EXPIRY_SECS ? NO_EXPIRY : nowSecs() + BigInt(durationSecs))}`);
     });
 
   session
@@ -197,6 +212,24 @@ export function registerSessionCommands(program: Command) {
         console.log(`  relayer: ${data.relayer}`);
         console.log(`  ${describeExpiry(data.expiresAt)}`);
       }
+    });
+
+  session
+    .command("end")
+    .description("start a 24-hour notice, after which you can reclaim the session yourself")
+    .argument("<id>", "session id to end")
+    .option(...mintOption)
+    .action(async (id: string, { mint: mintName }: { mint: string }) => {
+      if (!/^\d+$/.test(id)) throw new Error(`"${id}" is not a session id`);
+      const { ctx, vault } = await setup(program, mintName);
+      const [key] = await findSessionPda({ vault, sessionId: BigInt(id) });
+      const before = await fetchMaybeSession(ctx.client.rpc, key);
+      if (!before.exists) throw new Error(`no open session with id ${id} on this vault`);
+      await ctx.client.paymesh.instructions.endSession({ user: ctx.client.payer, session: key }).sendTransaction();
+      const after = await fetchMaybeSession(ctx.client.rpc, key);
+      if (!after.exists) return console.log(`#${id} was settled`);
+      console.log(`ending #${id}: ${describeExpiry(after.data.expiresAt)}`);
+      console.log("the relayer can settle it until then; after that run `br session reclaim`");
     });
 
   session

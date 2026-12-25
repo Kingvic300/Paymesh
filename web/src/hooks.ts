@@ -8,11 +8,12 @@ import { type ActivityEntry, type CurrentSession, forgetKeyIfDead, rememberedKey
 const POLL_MS = 4_000;
 
 /** Polls the relayer with the session's key from this browser; no wallet signature needed. */
-export function useSessionUsage(session: SessionView, enabled = true) {
-  const key = rememberedKey(session.address);
+export function useSessionUsage(session: SessionView | null, enabled = true) {
+  const key = session ? rememberedKey(session.address) : null;
   const [usage, setUsage] = useState<CurrentSession | null>(null);
   useEffect(() => {
-    if (!key || !enabled) return;
+    setUsage(null);
+    if (!session || !key || !enabled) return;
     let stopped = false;
     const load = () =>
       sessionCurrent(key)
@@ -28,13 +29,14 @@ export function useSessionUsage(session: SessionView, enabled = true) {
   return { key, usage };
 }
 
-export type FeedEntry = ActivityEntry & { session: SessionView };
+type Addressed = Pick<SessionView, "address">;
+export type FeedEntry<S extends Addressed = SessionView> = ActivityEntry & { session: S };
 
 /** Merged request log of every given session that has a key in this browser, newest first. */
-export function useActivityFeed(sessions: SessionView[], limit = 50) {
+export function useActivityFeed<S extends Addressed>(sessions: S[], limit = 50) {
   const withKeys = sessions.filter((session) => rememberedKey(session.address));
   const signature = withKeys.map((session) => session.address).join(",");
-  const [entries, setEntries] = useState<FeedEntry[] | null>(null);
+  const [entries, setEntries] = useState<FeedEntry<S>[] | null>(null);
   useEffect(() => {
     if (withKeys.length === 0) return setEntries([]);
     let stopped = false;
@@ -45,7 +47,7 @@ export function useActivityFeed(sessions: SessionView[], limit = 50) {
             .then((list) => list.data.map((entry) => ({ ...entry, session })))
             .catch((error) => {
               forgetKeyIfDead(session.address, error);
-              return [] as FeedEntry[];
+              return [] as FeedEntry<S>[];
             }),
         ),
       );

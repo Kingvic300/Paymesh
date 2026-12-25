@@ -7,10 +7,10 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-paymesh = "7maTNWbtCpuCXeRUVCNDR2a9YU7kaeUqtvrqz4ustyyi"
+paymesh = "HUjejXGAtBHwRrXAN8MbfxNJ9oAA6MiJoZeRQ38mZV7d"
 
 [programs.devnet]
-paymesh = "7maTNWbtCpuCXeRUVCNDR2a9YU7kaeUqtvrqz4ustyyi"
+paymesh = "HUjejXGAtBHwRrXAN8MbfxNJ9oAA6MiJoZeRQ38mZV7d"
 
 [provider]
 cluster = "localnet"

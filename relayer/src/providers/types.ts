@@ -4,10 +4,12 @@ export type ToolCall = {
   function: { name: string; arguments: string };
 };
 
+export type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
+
 export type ChatMessage = {
   role: "system" | "developer" | "user" | "assistant" | "tool";
-  /** Null only for assistant turns that consist of tool calls. */
-  content: string | null;
+  /** Null only for assistant turns that consist of tool calls. Parts only when the message holds pictures. */
+  content: string | ContentPart[] | null;
   name?: string;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
@@ -23,6 +25,7 @@ export const PASSTHROUGH_OPTIONS = [
   "frequency_penalty",
   "response_format",
   "parallel_tool_calls",
+  "reasoning_effort",
 ] as const;
 
 export type ChatRequest = {
@@ -33,6 +36,10 @@ export type ChatRequest = {
   /** OpenAI tool definitions, forwarded as-is. */
   tools?: unknown[];
   toolChoice?: unknown;
+  /** The model draws, so ask it for pictures as well as words. */
+  draws?: boolean;
+  /** Dollars per million tokens. OpenRouter skips hosts that charge more. */
+  maxPrice?: { prompt: number; completion: number };
   options?: Partial<Record<(typeof PASSTHROUGH_OPTIONS)[number], unknown>>;
 };
 
@@ -51,6 +58,8 @@ export type ToolCallDelta = {
 
 export type Chunk =
   | { type: "delta"; content: string }
+  /** A picture the model drew, as a data URL. */
+  | { type: "image"; url: string }
   | { type: "tool_call"; delta: ToolCallDelta }
   | { type: "usage"; usage: Usage };
 

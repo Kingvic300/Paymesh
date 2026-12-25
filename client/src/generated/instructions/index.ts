@@ -7,6 +7,7 @@
  */
 
 export * from "./deposit";
+export * from "./endSession";
 export * from "./initializeConfig";
 export * from "./initializeVault";
 export * from "./openSession";

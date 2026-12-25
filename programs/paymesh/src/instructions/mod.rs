@@ -1,4 +1,5 @@
 pub mod deposit;
+pub mod end_session;
 pub mod initialize_config;
 pub mod initialize_vault;
 pub mod open_session;
@@ -9,6 +10,7 @@ pub mod update_model_price;
 pub mod withdraw;
 
 pub use deposit::*;
+pub use end_session::*;
 pub use initialize_config::*;
 pub use initialize_vault::*;
 pub use open_session::*;
