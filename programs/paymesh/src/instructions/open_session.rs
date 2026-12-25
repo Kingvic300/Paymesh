@@ -1,7 +1,10 @@
 use anchor_lang::prelude::*;
 
 use crate::{
-    constants::{CONFIG_SEED, MAX_SESSION_SECS, MIN_SESSION_SECS, SESSION_SEED, VAULT_SEED},
+    constants::{
+        CONFIG_SEED, MAX_SESSION_SECS, MIN_SESSION_SECS, NO_EXPIRY, NO_EXPIRY_DURATION,
+        SESSION_SEED, VAULT_SEED,
+    },
     errors::PaymeshError,
     state::{Config, PayerKind, Session, Vault},
     utils::{load_model, validate_model_ids},
@@ -63,7 +66,8 @@ pub fn handler<'info>(
         PaymeshError::SessionIdMismatch
     );
     require!(
-        (MIN_SESSION_SECS..=MAX_SESSION_SECS).contains(&duration_secs),
+        duration_secs == NO_EXPIRY_DURATION
+            || (MIN_SESSION_SECS..=MAX_SESSION_SECS).contains(&duration_secs),
         PaymeshError::InvalidDuration
     );
 
@@ -75,10 +79,14 @@ pub fn handler<'info>(
         .session_counter
         .checked_add(1)
         .ok_or(PaymeshError::MathOverflow)?;
-    let expires_at = Clock::get()?
-        .unix_timestamp
-        .checked_add(duration_secs)
-        .ok_or(PaymeshError::MathOverflow)?;
+    let expires_at = if duration_secs == NO_EXPIRY_DURATION {
+        NO_EXPIRY
+    } else {
+        Clock::get()?
+            .unix_timestamp
+            .checked_add(duration_secs)
+            .ok_or(PaymeshError::MathOverflow)?
+    };
 
     validate_model_ids(&model_ids)?;
     require!(

@@ -4,7 +4,7 @@ import { WALLET_AUTH_HEADERS, walletAuthMessage } from "@paymesh/client";
 import { relayerUrl } from "./config";
 import type { Identity } from "./identity";
 
-export type Health = { status: string; cluster: string; relayer: string; providers: string[] };
+export type Health = { status: string; cluster: string; relayer: string; providers: string[]; models?: string[]; sees?: string[]; draws?: string[]; thinks?: string[]; klyro_app?: string | null };
 
 export type KeyRecord = {
   id: string;
@@ -109,28 +109,40 @@ export const sessionRequestsSigned = (identity: Identity, session: string) =>
 export const closeSession = (identity: Identity, session: string) =>
   signed(identity, "POST", `/v1/sessions/${session}/close`);
 
-export type ChatEvent = { kind: "delta"; text: string } | { kind: "done"; charge: number | null; usage: { prompt: number; completion: number } | null };
+export type TopUp = {
+  id: string;
+  /** Klyro's payment request, which the popup pays. */
+  request_id: string;
+  amount: number;
+  status: "waiting" | "paid" | "sending" | "delivered" | "closed";
+  signature: string | null;
+};
+
+export const createTopUp = (identity: Identity, amount: string) => signed<TopUp>(identity, "POST", "/v1/topups", { amount });
+export const checkTopUp = (identity: Identity, id: string) => signed<TopUp>(identity, "POST", `/v1/topups/${id}/check`);
+
+export type ChatPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
+export type ChatEvent = { kind: "delta"; text: string } | { kind: "picture"; url: string } | { kind: "done"; charge: number | null; /** The reply hit the length limit. */ cut: boolean; usage: { prompt: number; completion: number } | null };
 
 /** Streams a chat completion through the relayer with an API key. */
-// Chat replies are short; this also keeps a thin upstream balance from rejecting the request.
-const PLAYGROUND_MAX_TOKENS = 1024;
-
 export async function* streamChat(
   apiKey: string,
   model: string,
-  messages: { role: string; content: string }[],
+  messages: { role: string; content: string | ChatPart[] }[],
+  options: { maxTokens: number; effort?: string },
   signal?: AbortSignal,
 ): AsyncGenerator<ChatEvent> {
   const response = await fetch(`${relayerUrl}/v1/chat/completions`, {
     method: "POST",
     signal,
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", "X-Paymesh-Source": "playground" },
-    body: JSON.stringify({ model, messages, max_tokens: PLAYGROUND_MAX_TOKENS, stream: true, stream_options: { include_usage: true } }),
+    body: JSON.stringify({ model, messages, max_tokens: options.maxTokens, ...(options.effort ? { reasoning_effort: options.effort } : {}), stream: true, stream_options: { include_usage: true } }),
   });
   if (!response.ok || !response.body) await parse(response);
   const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
-  let done: ChatEvent = { kind: "done", charge: null, usage: null };
+  let done: ChatEvent = { kind: "done", charge: null, cut: false, usage: null };
+  let cut = false;
   for (;;) {
     const { value, done: finished } = await reader.read();
     if (finished) break;
@@ -142,18 +154,21 @@ export async function* streamChat(
       if (!data || data === "[DONE]") continue;
       const event = JSON.parse(data);
       if (event.error) throw new RelayerError(event.error.message, event.error.code ?? null);
+      cut ||= event.choices?.[0]?.finish_reason === "length";
       const text = event.choices?.[0]?.delta?.content;
       if (typeof text === "string" && text) yield { kind: "delta", text };
+      for (const image of event.choices?.[0]?.delta?.images ?? []) yield { kind: "picture", url: image.image_url.url };
       if (event.usage) {
         done = {
           kind: "done",
           charge: event.paymesh?.charge ?? null,
+          cut,
           usage: { prompt: event.usage.prompt_tokens, completion: event.usage.completion_tokens },
         };
       }
     }
   }
-  yield done;
+  yield { ...done, cut };
 }
 
 const KEY_STORAGE = "paymesh.keys";
@@ -184,7 +199,10 @@ export type CurrentSession = {
   remaining: number;
   requests: number;
   usage: UsageLine[];
-  expires_at: number;
+  /** Null for a session with no expiry. */
+  expires_at: number | null;
+  /** Null or absent where the chat has no daily limit. */
+  chat?: { limit: number; left: number; resets_at: number | null; pictures_limit: number; pictures_left: number; pictures_reset_at: number | null } | null;
 };
 
 /** Live usage through an API key: no wallet signature needed, so it can poll. */

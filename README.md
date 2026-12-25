@@ -11,11 +11,35 @@ exact token usage at on-chain rates. Whatever a session does not spend goes back
 
 | | |
 |---|---|
-| Program ID | [`7maTNWbtCpuCXeRUVCNDR2a9YU7kaeUqtvrqz4ustyyi`](https://explorer.solana.com/address/7maTNWbtCpuCXeRUVCNDR2a9YU7kaeUqtvrqz4ustyyi?cluster=devnet) |
-| Relayer signer | `k3WgqDZLVkKFdmUpFEJ16wketGbzDa6CYU1v1sdmow5` |
+| Program ID | [`HUjejXGAtBHwRrXAN8MbfxNJ9oAA6MiJoZeRQ38mZV7d`](https://explorer.solana.com/address/HUjejXGAtBHwRrXAN8MbfxNJ9oAA6MiJoZeRQ38mZV7d?cluster=devnet) |
+| Relayer signer | `E1MQdyCGf3YkDAK882RtHUxMBrgFQSvuZe6ATM1prknV` |
 | USDC (Circle devnet) | `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU` |
-| Mock USDT | `FuLjr7GLgaa6Ciz24YPE1BQdJbmJXRp3AihgPSyEwmb7` |
-| Models | `deepseek-v3` ($0.27 / $1.10 per M tokens), `llama-3.3-70b` ($0.59 / $0.79) |
+| Models | 18, [listed below](#models-on-devnet) |
+
+## Models on devnet
+
+Dollars per million tokens. A session holds up to 8 of them.
+
+| Model | Input | Output |
+|---|---|---|
+| `deepseek-v3` | 0.27 | 1.10 |
+| `llama-3.3-70b` | 0.59 | 0.79 |
+| `claude-haiku-5.5` | 0.10 | 0.50 |
+| `gemini-3.1-flash-lite-image` | 0.25 | 30.00 |
+| `gpt-6-luna` | 0.10 | 0.50 |
+| `claude-sonnet-5.6` | 2.00 | 10.00 |
+| `gemini-3.8-flash` | 0.82 | 4.12 |
+| `qwen4-max` | 1.43 | 4.28 |
+| `gpt-6.2-sol` | 2.00 | 10.00 |
+| `claude-opus-5.6` | 4.00 | 20.00 |
+| `gemini-4-hydrogen` | 1.50 | 7.50 |
+| `grok-4.7` | 2.00 | 6.00 |
+| `deepseek-v4.1-flash` | 0.30 | 1.20 |
+| `mistral-large-4` | 0.70 | 2.10 |
+| `kimi-k3.1-pro` | 2.00 | 10.00 |
+| `glm-5.4` | 1.40 | 4.40 |
+| `minimax-m4` | 0.80 | 3.10 |
+| `gpt-6.1-terra` | 1.00 | 5.00 |
 
 ## Architecture
 
@@ -96,7 +120,8 @@ Tokens sit in the vault PDA's associated token account. Both SPL Token and Token
 | `initialize_vault` | user | creates the vault for one mint |
 | `deposit` | user | moves tokens into the vault |
 | `withdraw` | user | moves out at most `balance - total_reserved` |
-| `open_session` | user | reserves a cap for one relayer, a set of models, and a duration of 60 s to 7 days |
+| `open_session` | user | reserves a cap for one relayer, a set of models, and a duration of 60 s to 7 days, or no expiry (duration 0) |
+| `end_session` | user | brings expiry forward to 24 hours from now, so a session with no expiry can be reclaimed if its relayer disappears |
 | `settle_session_usage` | the session's relayer | prices raw token counts per model, pays the provider, releases the rest, closes the session |
 | `reclaim_expired_session` | user | after expiry, releases an unsettled reservation and closes the session |
 
@@ -138,7 +163,7 @@ instruction to toggle the pause flag.
 | `client` | Codama-generated `@solana/kit` client plus model-account and auth helpers |
 | `relayer` | OpenAI-compatible gateway and settlement worker ([API](relayer/README.md)) |
 | `cli` | `br`, the command-line wallet ([commands](cli/README.md)) |
-| `web` | dashboard: vault, sessions, API keys with client setup, live activity, playground |
+| `web` | landing page, and the app at `#/overview`: vault, sessions, API keys with client setup, activity calendar, playground. Light and dark themes follow the device until someone uses the switch. Klyro top-ups stay off until configured (see `relayer/README.md`) |
 | `scripts` | devnet deploy and seed |
 | `deployments` | per-cluster program id, mints, models, and relayer |
 
@@ -147,7 +172,7 @@ instruction to toggle the pause flag.
 ![Program, relayer, and CLI tests passing](assets/tests-passing.png)
 
 ```sh
-anchor build --arch v2 && cargo test   # program: 184 LiteSVM tests
+anchor build --arch v3 && cargo test   # program: 196 LiteSVM tests
 pnpm typecheck && pnpm test            # relayer: 113 tests, CLI: 25 tests
 ```
 
@@ -159,7 +184,7 @@ Requires Anchor 1.2.0, Solana CLI 3.1.x, Rust 1.98.1, Node.js 22+, and pnpm 11.
 
 ```sh
 pnpm install --frozen-lockfile
-anchor build --ignore-keys --arch v2
+anchor build --ignore-keys --arch v3
 
 # Local keypairs; skip any you already have.
 mkdir -p keys
@@ -168,7 +193,7 @@ for k in devnet-deployer relayer demo-user; do solana-keygen new --no-bip39-pass
 # The validator funds the deployer and clones the devnet USDC mint the seed script expects.
 solana-test-validator --reset --mint "$(solana-keygen pubkey keys/devnet-deployer.json)" \
   --url devnet --clone 4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU \
-  --upgradeable-program 7maTNWbtCpuCXeRUVCNDR2a9YU7kaeUqtvrqz4ustyyi target/deploy/paymesh.so keys/devnet-deployer.json
+  --upgradeable-program HUjejXGAtBHwRrXAN8MbfxNJ9oAA6MiJoZeRQ38mZV7d target/deploy/paymesh.so keys/devnet-deployer.json
 
 # In a second terminal: fund the relayer, seed, then start the relayer and the web app.
 solana airdrop 10 "$(solana-keygen pubkey keys/relayer.json)" --url localhost
@@ -177,6 +202,6 @@ DEPLOYMENT=deployments/localnet.json RPC_URL=http://127.0.0.1:8899 pnpm seed:dev
 pnpm -C web dev                        # http://127.0.0.1:5173
 ```
 
-Keypairs live in `keys/`, which is git-ignored. Devnet builds use `--arch v2` because devnet does not
-support SBPF v3. `--ignore-keys` skips the check that the program keypair matches `declare_id`, since
+Keypairs live in `keys/`, which is git-ignored. Devnet builds use `--arch v3` because devnet no
+longer accepts programs built for older SBPF versions. `--ignore-keys` skips the check that the program keypair matches `declare_id`, since
 that keypair is not in git.

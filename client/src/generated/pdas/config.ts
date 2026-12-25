@@ -17,7 +17,7 @@ export async function findConfigPda(
   config: { programAddress?: Address | undefined } = {},
 ): Promise<ProgramDerivedAddress> {
   const {
-    programAddress = "7maTNWbtCpuCXeRUVCNDR2a9YU7kaeUqtvrqz4ustyyi" as Address<"7maTNWbtCpuCXeRUVCNDR2a9YU7kaeUqtvrqz4ustyyi">,
+    programAddress = "HUjejXGAtBHwRrXAN8MbfxNJ9oAA6MiJoZeRQ38mZV7d" as Address<"HUjejXGAtBHwRrXAN8MbfxNJ9oAA6MiJoZeRQ38mZV7d">,
   } = config;
   return await getProgramDerivedAddress({
     programAddress,

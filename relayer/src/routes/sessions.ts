@@ -4,7 +4,7 @@ import { Hono } from "hono";
 import { activity } from "../activity";
 import type { Deps } from "../app";
 import { ApiError, invalidRequest } from "../errors";
-import { jsonInt } from "../ledger";
+import { expiryJson, jsonInt } from "../ledger";
 import { walletAuth, type WalletEnv } from "../wallet-auth";
 
 const clampZero = (value: bigint) => (value > 0n ? value : 0n);
@@ -29,7 +29,7 @@ export function sessionRoutes(deps: Deps) {
       open: onChain !== null,
       models: ids.map((id) => deps.ledger.aliasFor(id)?.alias ?? `model ${id}`),
       cap: onChain ? jsonInt(onChain.reservedAmount) : null,
-      expires_at: onChain ? jsonInt(onChain.expiresAt) : null,
+      expires_at: onChain ? expiryJson(onChain.expiresAt) : null,
       pending: jsonInt(pending),
       held: jsonInt(deps.ledger.held(session)),
       remaining: onChain ? jsonInt(clampZero(onChain.reservedAmount - pending - deps.ledger.held(session))) : null,

@@ -7,7 +7,7 @@ pub mod utils;
 use anchor_lang::prelude::*;
 use instructions::*;
 
-declare_id!("7maTNWbtCpuCXeRUVCNDR2a9YU7kaeUqtvrqz4ustyyi");
+declare_id!("HUjejXGAtBHwRrXAN8MbfxNJ9oAA6MiJoZeRQ38mZV7d");
 
 #[program]
 pub mod paymesh {
@@ -29,6 +29,10 @@ pub mod paymesh {
             duration_secs,
             model_ids,
         )
+    }
+
+    pub fn end_session(ctx: Context<EndSession>) -> Result<()> {
+        instructions::end_session::handle_end_session(ctx)
     }
 
     pub fn reclaim_expired_session(ctx: Context<ReclaimExpiredSession>) -> Result<()> {

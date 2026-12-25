@@ -47,7 +47,37 @@ export type RequestRecord = {
   createdAt: number;
 };
 
+export type TopUpRecord = {
+  id: string;
+  /** Klyro's payment request id. */
+  requestId: string;
+  ownerPubkey: string;
+  amount: bigint;
+  status: "waiting" | "paid" | "sending" | "delivered" | "closed";
+  /** The Solana transfer, stored before it is sent. */
+  signature: string | null;
+  lastValidBlockHeight: bigint | null;
+  createdAt: number;
+  deliveredAt: number | null;
+  lastError: string | null;
+};
+
 type Row = Record<string, unknown>;
+
+function toTopUp(row: Row): TopUpRecord {
+  return {
+    id: String(row.id),
+    requestId: String(row.request_id),
+    ownerPubkey: String(row.owner_pubkey),
+    amount: BigInt(row.amount as number),
+    status: row.status as TopUpRecord["status"],
+    signature: row.signature === null ? null : String(row.signature),
+    lastValidBlockHeight: row.last_valid_block_height === null ? null : BigInt(row.last_valid_block_height as number),
+    createdAt: Number(row.created_at),
+    deliveredAt: row.delivered_at === null ? null : Number(row.delivered_at),
+    lastError: row.last_error === null ? null : String(row.last_error),
+  };
+}
 
 function toKey(row: Row): ApiKeyRecord {
   return {
@@ -128,6 +158,19 @@ export class Store {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS requests_session ON requests (session_pubkey, id);
+      CREATE TABLE IF NOT EXISTS topups (
+        id TEXT PRIMARY KEY,
+        request_id TEXT NOT NULL UNIQUE,
+        owner_pubkey TEXT NOT NULL,
+        amount INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'waiting',
+        signature TEXT,
+        last_valid_block_height INTEGER,
+        created_at INTEGER NOT NULL,
+        delivered_at INTEGER,
+        last_error TEXT
+      );
+      CREATE INDEX IF NOT EXISTS topups_owner ON topups (owner_pubkey, created_at);
     `);
     this.migrate();
   }
@@ -256,6 +299,21 @@ export class Store {
       );
   }
 
+  /** What one wallet sent from the dashboard's chat since a moment, across all its sessions and keys. */
+  chatSince(owner: string, since: number, drawing: readonly number[]): { messages: number; pictures: number; oldest: number | null; oldestPicture: number | null } {
+    const draws = `requests.model_id IN (${drawing.map(() => "?").join(", ") || "NULL"})`;
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS messages, MIN(requests.created_at) AS oldest,
+                COUNT(CASE WHEN ${draws} THEN 1 END) AS pictures, MIN(CASE WHEN ${draws} THEN requests.created_at END) AS oldest_picture
+         FROM requests JOIN api_keys ON api_keys.id = requests.key_id
+         WHERE api_keys.owner_pubkey = ? AND requests.client = 'playground' AND requests.created_at > ?`,
+      )
+      .get(...drawing, ...drawing, owner, since) as Row;
+    const time = (value: unknown) => (value === null ? null : Number(value));
+    return { messages: Number(row.messages), pictures: Number(row.pictures), oldest: time(row.oldest), oldestPicture: time(row.oldest_picture) };
+  }
+
   /** Newest first. */
   requestsFor(session: string, limit: number): RequestRecord[] {
     return (this.db
@@ -307,6 +365,56 @@ export class Store {
 
   recordSettleError(session: string, error: string): void {
     this.db.prepare("UPDATE usage SET last_error = ? WHERE session_pubkey = ?").run(error, session);
+  }
+
+  insertTopUp(topUp: Pick<TopUpRecord, "id" | "requestId" | "ownerPubkey" | "amount" | "createdAt">): void {
+    this.db
+      .prepare("INSERT INTO topups (id, request_id, owner_pubkey, amount, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(topUp.id, topUp.requestId, topUp.ownerPubkey, topUp.amount, topUp.createdAt);
+  }
+
+  getTopUp(id: string): TopUpRecord | null {
+    const row = this.db.prepare("SELECT * FROM topups WHERE id = ?").get(id) as Row | undefined;
+    return row ? toTopUp(row) : null;
+  }
+
+  /** Newest first. */
+  topUpsFor(owner: string): TopUpRecord[] {
+    return (this.db.prepare("SELECT * FROM topups WHERE owner_pubkey = ? ORDER BY created_at DESC LIMIT 50").all(owner) as Row[]).map(toTopUp);
+  }
+
+  unfinishedTopUps(): TopUpRecord[] {
+    return (this.db.prepare("SELECT * FROM topups WHERE status IN ('waiting', 'paid', 'sending') ORDER BY created_at").all() as Row[]).map(toTopUp);
+  }
+
+  // Each move names the state it leaves, so a stale caller changes nothing.
+  markTopUpPaid(id: string): void {
+    this.db.prepare("UPDATE topups SET status = 'paid', last_error = NULL WHERE id = ? AND status = 'waiting'").run(id);
+  }
+
+  markTopUpSending(id: string, signature: string, lastValidBlockHeight: bigint): void {
+    const result = this.db
+      .prepare("UPDATE topups SET status = 'sending', signature = ?, last_valid_block_height = ? WHERE id = ? AND status = 'paid'")
+      .run(signature, lastValidBlockHeight, id);
+    if (Number(result.changes) !== 1) throw new Error("top-up is not ready to send");
+  }
+
+  retryTopUp(id: string, reason: string): void {
+    this.db
+      .prepare("UPDATE topups SET status = 'paid', signature = NULL, last_valid_block_height = NULL, last_error = ? WHERE id = ? AND status = 'sending'")
+      .run(reason, id);
+  }
+
+  markTopUpDelivered(id: string, now: number): void {
+    this.db.prepare("UPDATE topups SET status = 'delivered', delivered_at = ?, last_error = NULL WHERE id = ? AND status = 'sending'").run(now, id);
+  }
+
+  closeTopUp(id: string, reason: string): void {
+    this.db.prepare("UPDATE topups SET status = 'closed', last_error = ? WHERE id = ? AND status = 'waiting'").run(reason, id);
+  }
+
+  setTopUpError(id: string, reason: string): void {
+    this.db.prepare("UPDATE topups SET last_error = ? WHERE id = ?").run(reason, id);
   }
 
   close(): void {

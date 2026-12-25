@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { createApp } from "../src/app";
 import { loadConfig } from "../src/config";
 import { countPromptTokens } from "../src/providers/mock";
+import { OpenAICompatibleProvider } from "../src/providers/openai";
 import type { ChatRequest, Chunk, Provider } from "../src/providers/types";
 import { fakeChain, issueKey, openSession, randomAddress, testDeps } from "./helpers";
 
@@ -49,7 +50,7 @@ test("models without a provider are marked unavailable when a registry is config
     (path) => {
       const config = loadConfig({ CLUSTER: "devnet", PROVIDERS_FILE: path, ...KEYS });
       assert.deepEqual(
-        config.models.map((m) => [m.alias, m.available]),
+        config.models.slice(0, 2).map((m) => [m.alias, m.available]),
         [
           ["deepseek-v3", true],
           ["llama-3.3-70b", false],
@@ -154,4 +155,21 @@ test("unavailable models are hidden from /v1/models and refused", async () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("OpenRouter is told the most a host may charge, and other providers are not", async () => {
+  const config = loadConfig({ CLUSTER: "devnet", PROVIDERS_FILE: EXAMPLE, ...KEYS });
+  const maxPrice = config.models.find((model) => model.alias === "deepseek-v3")!.maxPrice!;
+  assert.deepEqual(maxPrice, { prompt: 0.27, completion: 1.1 });
+  const bodyFor = async (baseUrl: string) => {
+    let body: any;
+    const provider = new OpenAICompatibleProvider({ baseUrl, apiKey: "k" }, async (_url, init) => {
+      body = JSON.parse(String(init?.body));
+      return new Response("data: [DONE]\n\n");
+    });
+    for await (const _chunk of provider.chat({ model: "m", messages: [{ role: "user", content: "hi" }], maxTokens: 5, maxPrice }));
+    return body;
+  };
+  assert.deepEqual((await bodyFor("https://openrouter.ai/api/v1")).provider, { max_price: maxPrice });
+  assert.equal("provider" in (await bodyFor("https://api.deepseek.com/v1")), false);
 });

@@ -34,5 +34,17 @@ pub const MIN_SESSION_SECS: i64 = 60;
 #[constant]
 pub const MAX_SESSION_SECS: i64 = 7 * 24 * 60 * 60;
 
+/// Pass as duration_secs to open a session that only ends when it is settled or its owner ends it.
+#[constant]
+pub const NO_EXPIRY_DURATION: i64 = 0;
+
+/// expires_at of a session with no expiry.
+#[constant]
+pub const NO_EXPIRY: i64 = i64::MAX;
+
+/// Time the relayer keeps to settle after an owner ends a session.
+#[constant]
+pub const END_NOTICE_SECS: i64 = 24 * 60 * 60;
+
 #[constant]
 pub const MAX_CONCURRENT_SESSIONS: u16 = 4;

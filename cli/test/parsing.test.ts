@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { parseAmount } from "../src/amount";
+import { describeExpiry, parseDuration } from "../src/commands/session";
 import { formatUnits } from "../src/format";
 import { describeRpc, validateRpcUrl } from "../src/rpc";
 
@@ -45,4 +46,15 @@ test("RPC descriptions never include paths or query strings that may hold API ke
   assert.equal(describeRpc("https://api.devnet.solana.com", false), "https://api.devnet.solana.com");
   const custom = describeRpc("https://rpc.example.com/v2/SECRET_KEY?api-key=SECRET_KEY", true);
   assert.equal(custom, "custom RPC at rpc.example.com");
+});
+
+test("--no-expiry asks for duration 0 and can't be mixed with a length", () => {
+  assert.equal(parseDuration({ expiry: false }), 0);
+  assert.equal(parseDuration({ expiry: true }), 86_400);
+  assert.throws(() => parseDuration({ expiry: false, hours: "2" }), /no-expiry/);
+  assert.throws(() => parseDuration({ expiry: true, minutes: "0" }), /between 1 minute and 7 days/);
+});
+
+test("a session with no expiry is described without a date", () => {
+  assert.equal(describeExpiry(2n ** 63n - 1n), "no expiry");
 });

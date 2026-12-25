@@ -62,7 +62,7 @@ export type InitializeConfigInstruction<
   TAccountAuthority extends string | AccountMeta<string> = string,
   TAccountConfig extends string | AccountMeta<string> = string,
   TAccountProgram extends string | AccountMeta<string> =
-    "7maTNWbtCpuCXeRUVCNDR2a9YU7kaeUqtvrqz4ustyyi",
+    "HUjejXGAtBHwRrXAN8MbfxNJ9oAA6MiJoZeRQ38mZV7d",
   TAccountProgramData extends string | AccountMeta<string> = string,
   TAccountSystemProgram extends string | AccountMeta<string> =
     "11111111111111111111111111111111",
@@ -248,7 +248,7 @@ export async function getInitializeConfigInstructionAsync<
   }
   if (!accounts.program.value) {
     accounts.program.value =
-      "7maTNWbtCpuCXeRUVCNDR2a9YU7kaeUqtvrqz4ustyyi" as Address<"7maTNWbtCpuCXeRUVCNDR2a9YU7kaeUqtvrqz4ustyyi">;
+      "HUjejXGAtBHwRrXAN8MbfxNJ9oAA6MiJoZeRQ38mZV7d" as Address<"HUjejXGAtBHwRrXAN8MbfxNJ9oAA6MiJoZeRQ38mZV7d">;
   }
   if (!accounts.systemProgram.value) {
     accounts.systemProgram.value =
@@ -392,7 +392,7 @@ export function getInitializeConfigInstruction<
   // Resolve default values.
   if (!accounts.program.value) {
     accounts.program.value =
-      "7maTNWbtCpuCXeRUVCNDR2a9YU7kaeUqtvrqz4ustyyi" as Address<"7maTNWbtCpuCXeRUVCNDR2a9YU7kaeUqtvrqz4ustyyi">;
+      "HUjejXGAtBHwRrXAN8MbfxNJ9oAA6MiJoZeRQ38mZV7d" as Address<"HUjejXGAtBHwRrXAN8MbfxNJ9oAA6MiJoZeRQ38mZV7d">;
   }
   if (!accounts.systemProgram.value) {
     accounts.systemProgram.value =

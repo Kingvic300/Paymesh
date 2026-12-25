@@ -16,6 +16,11 @@ test("health reports cluster and provider", async () => {
     relayer: "8vunfgvssmtyqGFLxArjSAts9ZMZMdhCPP1bnzqUdrEC",
     provider: "mock",
     providers: [],
+    models: ["deepseek-v3", "llama-3.3-70b"],
+    sees: [],
+    draws: [],
+    thinks: [],
+    klyro_app: null,
   });
 });
 

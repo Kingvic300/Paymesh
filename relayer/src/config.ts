@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 
+export type MaxPrice = { prompt: number; completion: number };
+
 export type ModelAlias = {
   id: number;
   alias: string;
@@ -8,11 +10,27 @@ export type ModelAlias = {
   upstream: string;
   /** Provider id serving this model; null means the mock provider. */
   provider: string | null;
+  /** Longest prompt taken, where the provider charges more than the on-chain price beyond it. */
+  maxPrompt?: number;
+  /** On-chain price in dollars per million tokens, the most a host may charge for this model. */
+  maxPrice?: MaxPrice;
   /** False when providers are configured but none serves this model. */
   available: boolean;
 };
 
 export type UpstreamConfig = { baseUrl: string; apiKey: string };
+
+export type KlyroConfig = {
+  apiUrl: string;
+  apiKey: string;
+  webhookSecret: string;
+  appId: string;
+  /** Stellar address that collects the payments. */
+  settleTo: string;
+  /** Solana keypair file that pays the matching USDC out. */
+  treasuryKeypair: string;
+  usdcMint: string;
+};
 
 export type Config = {
   host: string;
@@ -27,10 +45,15 @@ export type Config = {
   settleIntervalSecs: number;
   workerTickSecs: number;
   rateLimitPerMinute: number;
+  /** Messages one wallet can send from the dashboard's chat in 24 hours, and how many can be pictures. 0 means no limit. */
+  chatPerDay: number;
+  chatPicturesPerDay: number;
   /** Browser origins allowed to call the API (the dashboard). */
   corsOrigins: string[];
   /** OpenAI-compatible upstreams by provider id. Empty means the mock provider serves everything. */
   providers: Record<string, UpstreamConfig>;
+  /** Klyro Connect top-ups; null leaves them off. */
+  klyro: KlyroConfig | null;
 };
 
 const RPC_URLS = { devnet: "https://api.devnet.solana.com", localnet: "http://127.0.0.1:8899" };
@@ -73,7 +96,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   } catch {
     throw new ConfigurationError(`cannot read deployments/${cluster}.json (or DEPLOYMENT)`);
   }
-  const deployed: { id: number; alias: string }[] = deployment.models;
+  const deployed: { id: number; alias: string; promptRate: number; completionRate: number; maxPrompt?: number }[] = deployment.models;
   const { providers, routes } = env.PROVIDERS_FILE ? loadProvidersFile(env) : legacyUpstream(env, deployed);
   for (const alias of Object.keys(routes)) {
     if (!deployed.some((model) => model.alias === alias)) {
@@ -92,6 +115,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       id: model.id,
       alias: model.alias,
       upstream: route?.upstream ?? model.alias,
+      ...(model.maxPrompt ? { maxPrompt: model.maxPrompt } : {}),
+      maxPrice: { prompt: model.promptRate / RATE_UNIT, completion: model.completionRate / RATE_UNIT },
       provider: route?.provider ?? null,
       available: !hasProviders || route !== undefined,
     };
@@ -110,11 +135,38 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     settleIntervalSecs: int(env, "SETTLE_INTERVAL_SECS", 0),
     workerTickSecs: int(env, "WORKER_TICK_SECS", 15),
     rateLimitPerMinute: int(env, "RATE_LIMIT_PER_MINUTE", 60),
+    // For everyone, whatever they paid: a session's cap bounds the money, this bounds the use. Off on a local chain.
+    chatPerDay: int(env, "CHAT_MESSAGES_PER_DAY", cluster === "localnet" ? 0 : 40),
+    chatPicturesPerDay: int(env, "CHAT_PICTURES_PER_DAY", cluster === "localnet" ? 0 : 3),
     corsOrigins: (env.CORS_ORIGINS ?? "http://localhost:5173,http://127.0.0.1:5173")
       .split(",")
       .map((origin) => origin.trim().replace(/\/+$/, ""))
       .filter(Boolean),
     providers,
+    klyro: loadKlyro(env, deployment.usdcMint),
+  };
+}
+
+/** Rates are in millionths of a dollar, the smallest part of USDC and USDT. */
+const RATE_UNIT = 1e6;
+
+const KLYRO_VARS = ["KLYRO_API_URL", "KLYRO_API_KEY", "KLYRO_WEBHOOK_SECRET", "KLYRO_APP_ID", "KLYRO_SETTLE_TO", "KLYRO_TREASURY_KEYPAIR"] as const;
+
+// All or nothing: a half-configured top-up could collect money it cannot deliver.
+function loadKlyro(env: NodeJS.ProcessEnv, usdcMint: string): KlyroConfig | null {
+  const missing = KLYRO_VARS.filter((name) => !env[name]?.trim());
+  if (missing.length === KLYRO_VARS.length) return null;
+  if (missing.length > 0) throw new ConfigurationError(`Klyro top-ups also need ${missing.join(", ")}`);
+  if (!/^app_[A-Za-z0-9_-]+$/.test(env.KLYRO_APP_ID!)) throw new ConfigurationError("KLYRO_APP_ID must look like app_...");
+  if (!/^G[A-Z2-7]{55}$/.test(env.KLYRO_SETTLE_TO!)) throw new ConfigurationError("KLYRO_SETTLE_TO must be a Stellar G address");
+  return {
+    apiUrl: validateUrl(env.KLYRO_API_URL!, "KLYRO_API_URL"),
+    apiKey: env.KLYRO_API_KEY!,
+    webhookSecret: env.KLYRO_WEBHOOK_SECRET!,
+    appId: env.KLYRO_APP_ID!,
+    settleTo: env.KLYRO_SETTLE_TO!,
+    treasuryKeypair: env.KLYRO_TREASURY_KEYPAIR!,
+    usdcMint,
   };
 }
 

@@ -1,5 +1,6 @@
 mod common;
 mod deposit;
+mod end_session;
 mod harness;
 mod initialize_config;
 mod initialize_vault;

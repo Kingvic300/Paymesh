@@ -1,7 +1,9 @@
-import type { ChatRequest, Chunk, Provider } from "./types";
+import type { ChatMessage, ChatRequest, Chunk, Provider } from "./types";
 
 const CHARS_PER_TOKEN = 4;
 const TOKENS_PER_MESSAGE = 4;
+/** About what vision models count for a picture 1024 px wide. The provider's own count is what gets billed. */
+export const TOKENS_PER_IMAGE = 1_600;
 
 export type MockOptions = {
   /** Fixed reply; defaults to an echo of the last user message. */
@@ -12,6 +14,8 @@ export type MockOptions = {
   failAfter?: number;
   /** Answers with this tool call instead of text, unless the last message is a tool result. */
   toolCall?: { name: string; arguments: string };
+  /** Sends this picture after the text. */
+  image?: string;
 };
 
 // One token per word keeps completion counts easy to assert in tests.
@@ -21,6 +25,14 @@ function words(text: string): string[] {
 
 const tokensFor = (text: string) => Math.ceil(text.length / CHARS_PER_TOKEN);
 
+/** The words of a message, without its pictures. */
+export function wordsOf(content: ChatMessage["content"]): string {
+  if (!Array.isArray(content)) return content ?? "";
+  return content.map((part) => (part.type === "text" ? part.text : "")).join("");
+}
+
+const pictures = (content: ChatMessage["content"]) => (Array.isArray(content) ? content.filter((part) => part.type === "image_url").length : 0);
+
 // Tool definitions and tool-call arguments are prompt tokens too.
 export function countPromptTokens(request: ChatRequest): number {
   const messages = request.messages.reduce((total, message) => {
@@ -28,7 +40,7 @@ export function countPromptTokens(request: ChatRequest): number {
       (sum, call) => sum + tokensFor(call.function.name) + tokensFor(call.function.arguments),
       0,
     );
-    return total + TOKENS_PER_MESSAGE + tokensFor(message.content ?? "") + calls;
+    return total + TOKENS_PER_MESSAGE + tokensFor(wordsOf(message.content)) + pictures(message.content) * TOKENS_PER_IMAGE + calls;
   }, 0);
   return messages + (request.tools ? tokensFor(JSON.stringify(request.tools)) : 0);
 }
@@ -59,7 +71,7 @@ export class MockProvider implements Provider {
     const lastUser = [...request.messages].reverse().find((message) => message.role === "user");
     const reply =
       this.options.reply ??
-      (last?.role === "tool" ? `mock reply to tool result: ${last.content}` : `mock reply to: ${lastUser?.content ?? ""}`);
+      (last?.role === "tool" ? `mock reply to tool result: ${wordsOf(last.content)}` : `mock reply to: ${wordsOf(lastUser?.content ?? null)}`);
     const tokens = words(reply).slice(0, request.maxTokens);
     for (const [index, token] of tokens.entries()) {
       if (this.options.failAfter !== undefined && index >= this.options.failAfter) {
@@ -67,6 +79,7 @@ export class MockProvider implements Provider {
       }
       yield { type: "delta", content: index === 0 ? token : ` ${token}` };
     }
+    if (this.options.image) yield { type: "image", url: this.options.image };
     yield { type: "usage", usage: { promptTokens, completionTokens: tokens.length } };
   }
 }

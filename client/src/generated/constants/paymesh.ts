@@ -16,6 +16,8 @@ export const CONFIG_SEED: ReadonlyUint8Array = new Uint8Array([
   99, 111, 110, 102, 105, 103,
 ]);
 
+export const END_NOTICE_SECS: bigint = 86400n;
+
 export const ESCROW_SEED: ReadonlyUint8Array = new Uint8Array([
   101, 115, 99, 114, 111, 119,
 ]);
@@ -31,6 +33,10 @@ export const MIN_SESSION_SECS: bigint = 60n;
 export const MODEL_SEED: ReadonlyUint8Array = new Uint8Array([
   109, 111, 100, 101, 108,
 ]);
+
+export const NO_EXPIRY: bigint = 9223372036854776000n;
+
+export const NO_EXPIRY_DURATION: bigint = 0n;
 
 export const SESSION_SEED: ReadonlyUint8Array = new Uint8Array([
   115, 101, 115, 115, 105, 111, 110,

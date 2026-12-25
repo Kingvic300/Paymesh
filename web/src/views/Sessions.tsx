@@ -1,15 +1,21 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
+import { chatCost, loadChats } from "../chats";
 import type { SessionView } from "../chain";
 import { ActivityList } from "../components/Activity";
+import { Brand, brandOf } from "../components/Brand";
+import { when } from "../components/ChatHistory";
 import { Icon } from "../components/icons";
-import { Choice, Empty, Meter, Modal, PageHeader, Panel, useRunner } from "../components/ui";
+import { RowsSkeleton } from "../components/Skeleton";
+import { Water } from "../components/Water";
+import { Choice, EmptyScene, Modal, PageHeader, useRunner } from "../components/ui";
 import { deployment, explorerTx, modelAlias } from "../config";
 import { type AppData, isActive } from "../context";
-import { formatUnits, parseAmount, ratePerMillion, shortAddress, timeLeft } from "../format";
+import { formatUnits, NO_EXPIRY, parseAmount, ratePerMillion, shortAddress, timeLeft } from "../format";
 import { useActivityFeed, useSessionUsage, useSignedData } from "../hooks";
-import { closeSession, listRelayerSessions, rememberedKey, sessionRequestsSigned } from "../relayer";
-import { openSession, reclaim } from "../tx";
+import { closeSession, listRelayerSessions, rememberedKey, type RelayerSession, sessionRequestsSigned } from "../relayer";
+import { useSessionLog } from "../session-log";
+import { endSession, openSession, reclaim } from "../tx";
 import { NewKeyModal } from "./Keys";
 
 const DURATIONS = [
@@ -18,17 +24,24 @@ const DURATIONS = [
   { value: 21_600, label: "6 hours" },
   { value: 86_400, label: "1 day" },
   { value: 604_800, label: "7 days" },
-] as const;
+  // The program reads a duration of 0 as no end date.
+  ...(deployment?.noExpiry ? [{ value: 0, label: "No expiry" }] : []),
+];
+
+/** The program keeps at most this many models per session. */
+const MAX_MODELS = 8;
 
 const CAPS = ["1", "5", "10", "25"];
 
-function NewSessionModal({ app, onClose }: { app: AppData; onClose: () => void }) {
+export function NewSessionModal({ app, initialCap = "5", onClose }: { app: AppData; initialCap?: string; onClose: () => void }) {
   const { identity, mint, vault, relayer, notify, refresh } = app;
-  const models = deployment?.models ?? [];
+  // Only what can answer right now: a session cannot gain a model later.
+  const models = (deployment?.models ?? []).filter((model) => app.serves(model.alias));
   const { busy, run } = useRunner(notify);
-  const [cap, setCap] = useState("5");
+  const [cap, setCap] = useState(initialCap);
   const [duration, setDuration] = useState<number>(3_600);
-  const [chosen, setChosen] = useState<number[]>(models.map((model) => model.id));
+  const [picked, setPicked] = useState<number[] | null>(null);
+  const chosen = picked ? models.map((model) => model.id).filter((id) => picked.includes(id)) : models.slice(0, MAX_MODELS).map((model) => model.id);
   const available = vault.balance - vault.reserved;
 
   async function open() {
@@ -72,10 +85,11 @@ function NewSessionModal({ app, onClose }: { app: AppData; onClose: () => void }
           <span>Duration</span>
         </div>
         <Choice options={DURATIONS} value={duration} onChange={setDuration} />
+        {duration === 0 ? <p className="hint">Runs until you close it or the cap is used up. If the relayer ever goes away, you can end it yourself and take the money back 24 hours later.</p> : null}
       </div>
       <div className="field">
         <div className="field-label">
-          <span>Models</span>
+          <span>Models{models.length > MAX_MODELS ? `, ${chosen.length} of up to ${MAX_MODELS}` : ""}</span>
           <span className="muted small">per million tokens, input / output</span>
         </div>
         <div className="model-grid">
@@ -86,10 +100,14 @@ function NewSessionModal({ app, onClose }: { app: AppData; onClose: () => void }
                 key={model.id}
                 type="button"
                 className={on ? "model-card active" : "model-card"}
-                onClick={() => setChosen((current) => (on ? current.filter((id) => id !== model.id) : [...current, model.id]))}
+                aria-pressed={on}
+                disabled={!on && chosen.length >= MAX_MODELS}
+                onClick={() => setPicked(on ? chosen.filter((id) => id !== model.id) : [...chosen, model.id])}
               >
                 <span className="model-check">{on ? <Icon name="check" size={13} /> : null}</span>
-                <strong>{model.alias}</strong>
+                <strong>
+                  {brandOf(model.alias) ? <Brand name={brandOf(model.alias)!} size={18} /> : null} {model.alias}
+                </strong>
                 <span className="muted small">
                   {ratePerMillion(model.promptRate, mint.decimals)} / {ratePerMillion(model.completionRate, mint.decimals)}
                 </span>
@@ -97,18 +115,22 @@ function NewSessionModal({ app, onClose }: { app: AppData; onClose: () => void }
             );
           })}
         </div>
+        {models.length > MAX_MODELS && chosen.length >= MAX_MODELS ? <p className="hint">A session holds {MAX_MODELS} models. Take one out to add another.</p> : null}
+        {models.length === 0 ? <p className="hint">No model is answering right now. This list updates by itself.</p> : null}
       </div>
       <p className="hint">
         The cap is locked for this session only. Whatever it does not spend comes back to your vault when it settles.
       </p>
-      <button className="primary block" disabled={busy !== null || !vault.exists} onClick={open}>
+      <button className="primary block" disabled={busy !== null || !vault.exists || models.length === 0} onClick={open}>
         {busy ? "Confirm in your wallet…" : `Lock ${cap || "0"} ${mint.label} and open`}
       </button>
     </Modal>
   );
 }
 
-function SignedActivity({ app, session }: { app: AppData; session: SessionView }) {
+type Listed = Pick<SessionView, "address">;
+
+function SignedActivity({ app, session }: { app: AppData; session: Listed }) {
   const { data, loading, load } = useSignedData(app, `requests:${session.address}`, () => sessionRequestsSigned(app.identity, session.address));
   if (!data) {
     return (
@@ -123,13 +145,11 @@ function SignedActivity({ app, session }: { app: AppData; session: SessionView }
   return data.data.length ? <ActivityList entries={data.data} mint={app.mint} /> : <p className="muted small">No requests yet.</p>;
 }
 
-function KeyActivity({ app, session }: { app: AppData; session: SessionView }) {
+function KeyActivity({ app, session }: { app: AppData; session: Listed }) {
   const { entries } = useActivityFeed([session]);
   if (entries === null) {
     return (
-      <div className="loading compact">
-        <span className="spinner" /> Loading activity…
-      </div>
+      <RowsSkeleton rows={5} label="Loading activity" />
     );
   }
   return entries.length ? (
@@ -139,13 +159,69 @@ function KeyActivity({ app, session }: { app: AppData; session: SessionView }) {
   );
 }
 
-function ActivityModal({ app, session, onClose }: { app: AppData; session: SessionView; onClose: () => void }) {
+/** One session, open or over: the chats it paid for and every request it served. */
+function SessionModal({ app, session, title, record, onClose }: { app: AppData; session: Listed; title: string; record?: RelayerSession; onClose: () => void }) {
+  const { mint } = app;
+  const chats = useMemo(
+    () => loadChats(app.identity.address).filter((chat) => chat.session === session.address).sort((a, b) => b.updatedAt - a.updatedAt),
+    [app.identity.address, session.address],
+  );
+  const [view, setView] = useState<"chats" | "requests">("chats");
   return (
-    <Modal title={`Session #${String(session.data.sessionId)} activity`} onClose={onClose}>
-      <p className="hint">Every request this session served: model, tokens, and cost. Prompts and replies are never stored.</p>
-      <div className="activity-scroll">
-        {rememberedKey(session.address) ? <KeyActivity app={app} session={session} /> : <SignedActivity app={app} session={session} />}
-      </div>
+    <Modal title={title} onClose={onClose}>
+      {record?.settle_signature ? (
+        <p className="session-total">
+          <span>
+            {formatUnits(BigInt(record.pending), mint.decimals)} {mint.label} settled{record.settled_at ? ` ${when(record.settled_at * 1000)}` : ""}
+          </span>
+          <a href={explorerTx(record.settle_signature)} target="_blank" rel="noreferrer">
+            Transaction <Icon name="external" size={13} />
+          </a>
+        </p>
+      ) : null}
+      <Choice
+        options={[
+          { value: "chats", label: `Chats (${chats.length})` },
+          { value: "requests", label: "Requests" },
+        ]}
+        value={view}
+        onChange={setView}
+      />
+      {view === "requests" ? (
+        <>
+          <p className="hint">Model, tokens and cost of each request. The relayer never stores prompts or replies.</p>
+          <div className="activity-scroll">
+            {rememberedKey(session.address) ? <KeyActivity app={app} session={session} /> : <SignedActivity app={app} session={session} />}
+          </div>
+        </>
+      ) : chats.length === 0 ? (
+        <p className="hint">No chats from this session in this browser. Chats are kept only where you wrote them.</p>
+      ) : (
+        <>
+          <ul className="session-chats">
+            {chats.map((chat) => (
+              <li key={chat.id}>
+                <button
+                  onClick={() => {
+                    app.cache.set("open-chat", chat.id);
+                    app.go("playground");
+                  }}
+                >
+                  <Icon name="chat" size={18} />
+                  <span>
+                    <strong>{chat.title}</strong>
+                    <span>
+                      {when(chat.updatedAt)}, {formatUnits(BigInt(Math.max(0, chatCost(chat))), mint.decimals)} {mint.label}
+                    </span>
+                  </span>
+                  <Icon name="next" size={16} />
+                </button>
+              </li>
+            ))}
+          </ul>
+          <p className="hint">Chats are kept only in this browser.</p>
+        </>
+      )}
     </Modal>
   );
 }
@@ -155,202 +231,261 @@ function SessionCard({ session, app, onKey }: { session: SessionView; app: AppDa
   const active = isActive(session);
   const { key, usage } = useSessionUsage(session, active);
   const { busy, run } = useRunner(notify);
-  const [showActivity, setShowActivity] = useState(false);
+  const [showing, setShowing] = useState(false);
   const cap = Number(session.data.reservedAmount);
-  const spent = usage?.pending ?? 0;
+  const left = Math.max(0, cap - (usage?.pending ?? 0));
 
   return (
-    <article className={active ? "session-card" : "session-card expired"}>
-      <header className="session-card-head">
-        <div>
-          <strong>Session #{String(session.data.sessionId)}</strong>
-          <span className="muted small mono">{shortAddress(session.address)}</span>
-        </div>
-        <span className={active ? "status live" : "status warn"}>{active ? "Active" : "Expired"}</span>
+    <article className={active ? "tank" : "tank expired"}>
+      <Water level={active && cap > 0 ? left / cap : 0} />
+      <header>
+        <h2>Session #{String(session.data.sessionId)}</h2>
+        <span className={active ? "status live" : "status warn"}>{active ? timeLeft(session.data.expiresAt) : "Expired"}</span>
       </header>
-
-      <div className="spend">
-        <div className="spend-figures">
-          <span className="spend-value">{formatUnits(BigInt(spent), mint.decimals)}</span>
-          <span className="muted">
-            of {formatUnits(BigInt(cap), mint.decimals)} {mint.label}
-          </span>
-        </div>
-        <Meter used={spent} total={cap} />
-        <div className="spend-meta muted small">
-          <span>
-            <Icon name="clock" size={14} /> {timeLeft(session.data.expiresAt)}
-          </span>
-          <span>{usage ? `${usage.requests} requests` : key ? "" : "no key in this browser"}</span>
-        </div>
-      </div>
-
-      <div className="chips">
+      <p className="tank-amount">
+        {formatUnits(BigInt(usage ? left : cap), mint.decimals, 2)}
+        <small>{usage ? `left of ${formatUnits(BigInt(cap), mint.decimals, 2)} ${mint.label}` : `${mint.label} cap`}</small>
+      </p>
+      <p className="tank-note">
+        {!active
+          ? "Time ran out. Take the locked money back."
+          : usage
+            ? `${formatUnits(BigInt(usage.pending), mint.decimals)} used in ${usage.requests.toLocaleString()} ${usage.requests === 1 ? "request" : "requests"}`
+            : key
+              ? "Reading what it has spent…"
+              : "Spending shows here once this browser has a key."}
+      </p>
+      <ul className="tank-models" aria-label="Allowed models">
         {session.data.allowedModels.map((id) => {
-          const line = usage?.usage.find((entry) => entry.model_id === id);
+          const brand = brandOf(modelAlias(id));
           return (
-            <span key={id} className="chip" title={line ? `${line.prompt_tokens} in / ${line.completion_tokens} out` : undefined}>
-              {modelAlias(id)}
-              {line ? <span className="chip-count">{(line.prompt_tokens + line.completion_tokens).toLocaleString()} tok</span> : null}
-            </span>
+            <li key={id}>
+              {brand ? <Brand name={brand} size={17} /> : null} {modelAlias(id)}
+            </li>
           );
         })}
-      </div>
+      </ul>
 
-      {showActivity ? <ActivityModal app={app} session={session} onClose={() => setShowActivity(false)} /> : null}
-      <footer className="session-card-actions">
-        <button className="ghost small" onClick={() => setShowActivity(true)}>
-          Activity
-        </button>
-        {active ? (
-          <>
-            {key ? (
-              <button className="small" onClick={() => app.go("playground")}>
-                <Icon name="chat" size={15} /> Playground
-              </button>
-            ) : (
-              <button className="small" onClick={onKey}>
-                <Icon name="key" size={15} /> Create key
-              </button>
-            )}
-            <button
-              className="ghost small"
-              disabled={busy !== null}
-              onClick={() =>
-                run(
-                  "close",
-                  () => closeSession(identity, session.address),
-                  () => ({ kind: "info", text: "Closing. The relayer settles it on-chain within seconds." }),
-                ).then(() => setTimeout(() => void refresh(), 6_000))
-              }
-            >
-              {busy === "close" ? "Closing…" : "Close and settle"}
-            </button>
-          </>
-        ) : (
+      {showing ? <SessionModal app={app} session={session} title={`Session #${String(session.data.sessionId)}`} onClose={() => setShowing(false)} /> : null}
+      <footer>
+        {!active ? (
           <button
-            className="small"
+            className="primary"
             disabled={busy !== null}
             onClick={() =>
               run(
                 "reclaim",
                 () => reclaim(identity, vault, session.address),
-                (signature) => ({ kind: "ok", text: "Reservation released back to your vault.", signature }),
+                (signature) => ({ kind: "ok", text: "The locked money is back in your vault.", signature }),
               ).then(refresh)
             }
           >
-            <Icon name="undo" size={15} /> {busy === "reclaim" ? "Reclaiming…" : "Reclaim reservation"}
+            <Icon name="undo" /> {busy === "reclaim" ? "Reclaiming…" : `Reclaim ${formatUnits(BigInt(cap), mint.decimals, 2)} ${mint.label}`}
+          </button>
+        ) : key ? (
+          <button
+            className="primary"
+            onClick={() => {
+              app.cache.set("chat-session", session.address);
+              app.go("playground");
+            }}
+          >
+            <Icon name="chat" /> Open chat
+          </button>
+        ) : (
+          <button className="primary" onClick={onKey}>
+            <Icon name="key" /> Create key
           </button>
         )}
+        <button onClick={() => setShowing(true)}>History</button>
+        {active && !app.relayer && session.data.expiresAt === NO_EXPIRY ? (
+          <button
+            disabled={busy !== null}
+            onClick={() =>
+              run(
+                "end",
+                () => endSession(identity, session.address),
+                (signature) => ({ kind: "ok", text: "Ending. If the relayer has not settled it in 24 hours, you can take the money back here.", signature }),
+              ).then(refresh)
+            }
+          >
+            {busy === "end" ? "Ending…" : "End in 24 hours"}
+          </button>
+        ) : active ? (
+          <button
+            disabled={busy !== null}
+            onClick={() =>
+              run(
+                "close",
+                () => closeSession(identity, session.address),
+                () => ({ kind: "info", text: "Closing. The relayer settles it on-chain within seconds." }),
+              ).then(() => setTimeout(() => void refresh(), 6_000))
+            }
+          >
+            {busy === "close" ? "Closing…" : "Close and settle"}
+          </button>
+        ) : null}
       </footer>
     </article>
   );
 }
 
+const SHOWN = 8;
+
 function History({ app }: { app: AppData }) {
-  const { identity, mint } = app;
-  const { data, loading, load, silent } = useSignedData(app, "history", () => listRelayerSessions(identity));
-  const settled = data?.data.filter((entry) => entry.settled_at !== null) ?? [];
+  const { identity, mint, sessions } = app;
+  const log = useSessionLog(app);
+  const { data, loading, load } = useSignedData(app, "history", () => listRelayerSessions(identity));
+  const [showing, setShowing] = useState<string | null>(null);
+  const [all, setAll] = useState(false);
+  const chats = useMemo(() => loadChats(identity.address), [identity.address]);
+  const records = new Map(data?.data.map((entry) => [entry.session, entry]));
+
+  const listed = new Set(log.map((entry) => entry.address as string));
+  const past = [
+    ...log.map((entry) => ({ ...entry, title: `Session #${entry.number}` })),
+    // The relayer also knows this wallet's sessions in the other coin.
+    ...[...records.values()].filter((entry) => !listed.has(entry.session)).map((entry) => ({ address: entry.session as SessionView["address"], models: entry.models, cap: entry.cap, title: shortAddress(entry.session) })),
+  ].filter(({ address }) => !sessions.some((session) => session.address === address) && records.get(address)?.open !== true);
+  const opened = past.find(({ address }) => address === showing);
 
   return (
-    <Panel
-      title="Settlement history"
-      subtitle="What each closed session actually cost, as settled on-chain."
-      actions={
-        <button className="ghost small" disabled={loading} onClick={load}>
-          <Icon name="refresh" size={15} /> {loading ? "Loading…" : data ? "Refresh" : "Load"}
-        </button>
-      }
-    >
-      {!data ? (
-        loading || silent ? (
-          <div className="loading compact">
-            <span className="spinner" /> Loading history…
-          </div>
-        ) : (
-          <p className="muted small">Loading asks your wallet to sign a message, so it only runs when you ask.</p>
-        )
-      ) : settled.length === 0 ? (
-        <p className="muted small">Nothing settled yet.</p>
-      ) : (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Session</th>
-                <th>Models used</th>
-                <th>Requests</th>
-                <th className="num">Charged</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {settled.map((entry) => (
-                <tr key={entry.session}>
-                  <td className="mono">{shortAddress(entry.session)}</td>
-                  <td>{entry.usage.map((line) => line.model).join(", ") || <span className="muted">none</span>}</td>
-                  <td>{entry.requests}</td>
-                  <td className="num">
-                    {formatUnits(BigInt(entry.pending), mint.decimals)} {mint.label}
-                  </td>
-                  <td className="num">
-                    {entry.settle_signature ? (
-                      <a href={explorerTx(entry.settle_signature)} target="_blank" rel="noreferrer" className="icon-link">
-                        Transaction <Icon name="external" size={13} />
-                      </a>
-                    ) : (
-                      <span className="muted small">{entry.last_error ?? "not billed"}</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+    <section className="slate history">
+      <div className="section-head">
+        <h2>Past sessions</h2>
+        {past.length > 0 || data ? (
+          <button className="small" disabled={loading} onClick={load}>
+            {data ? <Icon name="refresh" size={15} /> : null} {loading ? "Loading…" : data ? "Refresh" : "Show costs"}
+          </button>
+        ) : null}
+      </div>
+      {past.length === 0 ? (
+        <div className="quiet-state">
+          <strong>No past sessions yet</strong>
+          <p className="muted small">When a session ends, it stays here with its chats, requests and final cost.</p>
         </div>
+      ) : (
+        <ul className="past-list">
+          {(all ? past : past.slice(0, SHOWN)).map((entry) => {
+            const record = records.get(entry.address);
+            const mine = chats.filter((chat) => chat.session === entry.address).length;
+            const brands = [...new Set((record?.usage.length ? record.usage.map((line) => line.model) : entry.models).map(brandOf))].filter((brand) => brand !== null);
+            return (
+              <li key={entry.address}>
+                <button onClick={() => setShowing(entry.address)}>
+                  <span className="settled-logos">
+                    {brands.slice(0, 3).map((brand) => (
+                      <Brand key={brand} name={brand} size={20} />
+                    ))}
+                    {brands.length === 0 ? <Icon name="check" /> : null}
+                  </span>
+                  <span className="past-main">
+                    <strong>{entry.title}</strong>
+                    <span>
+                      {mine === 0 ? "No chats" : `${mine} ${mine === 1 ? "chat" : "chats"}`}
+                      {record ? `, ${record.requests.toLocaleString()} ${record.requests === 1 ? "request" : "requests"}` : ""}
+                      {record?.settled_at ? `, ${when(record.settled_at * 1000)}` : ""}
+                    </span>
+                  </span>
+                  {record ? (
+                    <b>
+                      {formatUnits(BigInt(record.settled_at ? record.pending : 0), mint.decimals)} {mint.label}
+                    </b>
+                  ) : entry.cap !== null ? (
+                    <span className="past-cap">
+                      {formatUnits(BigInt(entry.cap), mint.decimals, 2)} {mint.label} cap
+                    </span>
+                  ) : null}
+                  <Icon name="next" size={16} />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
       )}
-    </Panel>
+      {past.length > SHOWN && !all ? <button onClick={() => setAll(true)}>Show all {past.length}</button> : null}
+      {past.length > 0 && !data ? <p className="hint">To show costs, your wallet signs a message that proves they are yours. It costs nothing.</p> : null}
+      {opened ? <SessionModal app={app} session={opened} title={opened.title} record={records.get(opened.address)} onClose={() => setShowing(null)} /> : null}
+    </section>
   );
 }
 
 export function Sessions({ app }: { app: AppData }) {
+  const { sessions, mint, vault } = app;
   const [creating, setCreating] = useState(false);
   const [keyFor, setKeyFor] = useState<string | null>(null);
-  const canOpen = app.vault.balance - app.vault.reserved > 0n;
+  const free = vault.balance - vault.reserved;
+  const active = sessions.filter(isActive);
+  const next = active.filter(({ data }) => data.expiresAt !== NO_EXPIRY).sort((a, b) => Number(a.data.expiresAt - b.data.expiresAt))[0];
 
   return (
-    <>
+    <div className="page">
       <PageHeader
         title="Sessions"
-        subtitle="Each session locks a capped budget for chosen models. Unspent funds return to your vault."
+        subtitle="A session is a budget you lock for one tool. What it doesn’t spend comes back."
         actions={
-          <button className="primary" disabled={!canOpen} onClick={() => setCreating(true)}>
-            <Icon name="plus" size={16} /> New session
+          <button className="primary" disabled={free === 0n} onClick={() => setCreating(true)}>
+            <Icon name="plus" /> New session
           </button>
         }
       />
-      {app.sessions.length === 0 ? (
-        <Panel>
-          <Empty icon="sessions" title="No open sessions">
-            <span className="muted">{canOpen ? "Open one to give a tool a capped budget." : "Deposit into your vault first."}</span>
-            {canOpen ? (
-              <button className="primary" onClick={() => setCreating(true)}>
-                <Icon name="plus" size={16} /> New session
-              </button>
-            ) : (
-              <button onClick={() => app.go("overview")}>Go to overview</button>
-            )}
-          </Empty>
-        </Panel>
+      {sessions.length === 0 ? (
+        <EmptyScene
+          title={free > 0n ? "Lock your first budget" : "Your vault is empty"}
+          text={free > 0n ? "Pick a cap, the models and an end date. A tool can spend up to the cap and no further." : "A session locks money from your vault, so deposit some first."}
+        >
+          {free > 0n ? (
+            <button className="primary" onClick={() => setCreating(true)}>
+              <Icon name="plus" /> New session
+            </button>
+          ) : (
+            <button className="primary" onClick={() => app.go("overview")}>
+              Deposit from Home
+            </button>
+          )}
+        </EmptyScene>
       ) : (
-        <div className="card-grid">
-          {app.sessions.map((session) => (
-            <SessionCard key={session.address} session={session} app={app} onKey={() => setKeyFor(session.address)} />
-          ))}
-        </div>
+        <>
+          <dl className="facts">
+            <div className="main">
+              <dt>Locked in sessions</dt>
+              <dd>
+                {formatUnits(vault.reserved, mint.decimals, 2)} <small>{mint.label}</small>
+              </dd>
+            </div>
+            <div>
+              <dt>Free for a new one</dt>
+              <dd>
+                {formatUnits(free, mint.decimals, 2)} <small>{mint.label}</small>
+              </dd>
+            </div>
+            <div>
+              <dt>Open now</dt>
+              <dd>{active.length}</dd>
+            </div>
+            <div>
+              <dt>Next to end</dt>
+              <dd>{next ? `#${next.data.sessionId}` : "None"}</dd>
+            </div>
+          </dl>
+          <div className="tanks">
+            {sessions.map((session) => (
+              <SessionCard key={session.address} session={session} app={app} onKey={() => setKeyFor(session.address)} />
+            ))}
+            {sessions.length < 3 ? (
+              <button className="tank-add" disabled={free === 0n} onClick={() => setCreating(true)}>
+                <span>
+                  <Icon name="plus" size={26} />
+                </span>
+                {free === 0n ? "Deposit more to open another" : "Lock another budget"}
+              </button>
+            ) : null}
+          </div>
+        </>
       )}
       <History app={app} />
       {creating ? <NewSessionModal app={app} onClose={() => setCreating(false)} /> : null}
       {keyFor ? <NewKeyModal app={app} session={keyFor} onClose={() => setKeyFor(null)} /> : null}
-    </>
+    </div>
   );
 }

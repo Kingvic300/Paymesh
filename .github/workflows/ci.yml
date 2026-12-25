@@ -51,9 +51,9 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
 
-      # Keypair is not in git, so skip the declare_id check. v2 matches what devnet runs.
+      # Keypair is not in git, so skip the declare_id check. v3 matches what devnet runs.
       - name: Build
-        run: anchor build --ignore-keys --arch v2
+        run: anchor build --ignore-keys --arch v3
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings

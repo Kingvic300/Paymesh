@@ -38,8 +38,11 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     settleIntervalSecs: 0,
     workerTickSecs: 15,
     rateLimitPerMinute: 1_000,
+    chatPerDay: 0,
+    chatPicturesPerDay: 0,
     corsOrigins: ["http://localhost:5173"],
     providers: {},
+    klyro: null,
     ...overrides,
   };
 }

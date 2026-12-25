@@ -1,8 +1,9 @@
 import type { Address, Instruction } from "@solana/kit";
-import { findAssociatedTokenPda } from "@solana-program/token";
+import { findAssociatedTokenPda, getCreateAssociatedTokenIdempotentInstructionAsync } from "@solana-program/token";
 import {
   findVaultPda,
   getDepositInstructionAsync,
+  getEndSessionInstruction,
   getInitializeVaultInstructionAsync,
   getOpenSessionInstructionAsync,
   getReclaimExpiredSessionInstruction,
@@ -10,7 +11,7 @@ import {
   withModelAccounts,
 } from "@paymesh/client";
 
-import type { MintInfo, VaultView } from "./chain";
+import type { MintInfo, OldVault, VaultView } from "./chain";
 import type { Identity } from "./identity";
 
 async function accounts(identity: Identity, mint: MintInfo) {
@@ -25,6 +26,22 @@ async function accounts(identity: Identity, mint: MintInfo) {
 
 /** Creates the vault on first use, then deposits, in one transaction. */
 export async function deposit(identity: Identity, mint: MintInfo, vault: VaultView, amount: bigint): Promise<string> {
+  return identity.send(await depositInstructions(identity, mint, vault, amount));
+}
+
+/** Takes the free money out of an earlier deployment's vault and puts it in this one. Both happen, or neither. */
+export async function moveOldVault(identity: Identity, mint: MintInfo, vault: VaultView, old: OldVault, programAddress: Address): Promise<string> {
+  const { userAta } = await accounts(identity, mint);
+  const user = identity.signer;
+  const token = { mint: mint.address, tokenProgram: mint.tokenProgram };
+  return identity.send([
+    await getCreateAssociatedTokenIdempotentInstructionAsync({ payer: user, owner: identity.address, ...token }),
+    await getWithdrawInstructionAsync({ user, userAta, vault: old.key, ...token, amount: old.free }, { programAddress }),
+    ...(await depositInstructions(identity, mint, vault, old.free)),
+  ]);
+}
+
+async function depositInstructions(identity: Identity, mint: MintInfo, vault: VaultView, amount: bigint): Promise<Instruction[]> {
   const { vault: key, userAta } = await accounts(identity, mint);
   const user = identity.signer;
   const instructions: Instruction[] = [];
@@ -34,7 +51,7 @@ export async function deposit(identity: Identity, mint: MintInfo, vault: VaultVi
   instructions.push(
     await getDepositInstructionAsync({ user, userAta, vault: key, mint: mint.address, tokenProgram: mint.tokenProgram, amount }),
   );
-  return identity.send(instructions);
+  return instructions;
 }
 
 export async function withdraw(identity: Identity, mint: MintInfo, amount: bigint): Promise<string> {
@@ -65,6 +82,11 @@ export async function openSession(
     modelIds: options.modelIds,
   });
   return identity.send([await withModelAccounts(instruction, options.modelIds)]);
+}
+
+/** Starts the 24-hour notice after which `reclaim` works, for when the relayer is not there to settle. */
+export async function endSession(identity: Identity, session: Address): Promise<string> {
+  return identity.send([getEndSessionInstruction({ user: identity.signer, session })]);
 }
 
 export async function reclaim(identity: Identity, vault: VaultView, session: Address): Promise<string> {

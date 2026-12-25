@@ -1,9 +1,10 @@
 import { Hono } from "hono";
 
 import { activity } from "../activity";
-import type { Deps } from "../app";
+import { type Deps, servedModels } from "../app";
 import { verifyApiKey } from "../auth";
-import { jsonInt } from "../ledger";
+import { chatAllowance } from "../chat-limit";
+import { expiryJson, jsonInt } from "../ledger";
 
 export function infoRoutes(deps: Deps) {
   const routes = new Hono();
@@ -11,7 +12,7 @@ export function infoRoutes(deps: Deps) {
   // Rates are the raw on-chain values (base units per 1,000,000 tokens), never reformatted.
   routes.get("/models", async (c) => {
     const data = [];
-    for (const alias of deps.config.models.filter((entry) => entry.available)) {
+    for (const alias of servedModels(deps)) {
       const model = await deps.chain.getModel(alias.id);
       if (!model) continue;
       data.push({
@@ -56,7 +57,8 @@ export function infoRoutes(deps: Deps) {
         completion_tokens: jsonInt(line.completionTokens),
       })),
       requests: usage?.requests ?? 0,
-      expires_at: jsonInt(session.expiresAt),
+      expires_at: expiryJson(session.expiresAt),
+      chat: chatAllowance(deps, key.ownerPubkey),
     });
   });
 
